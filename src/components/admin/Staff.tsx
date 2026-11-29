@@ -24,7 +24,6 @@ import {
   Gift,
   History,
   PhilippinePeso,
-  Filter,
 } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
@@ -39,13 +38,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Pagination } from "@/components/Pagination";
 
 type StaffRow = {
@@ -72,6 +64,9 @@ type StaffSalaryRateRow = {
   staff_id: string | null;
   staff_name: string;
   monthly_salary: number | string;
+  working_days_per_week: number | string;
+  working_hours_per_day: number | string;
+  daily_rate: number | string;
   effective_from: string;
   effective_to: string | null;
   created_at: string;
@@ -85,8 +80,18 @@ type StaffForm = {
 };
 
 type SalaryRateForm = {
-  monthlySalary: string;
+  workingDaysPerWeek: string;
+  workingHoursPerDay: string;
+  dailyRate: string;
   effectiveFrom: string;
+};
+
+type PaymentCategory = "salary" | "bonus";
+
+type PaymentForm = {
+  amount: string;
+  expenseDate: string;
+  description: string;
 };
 
 const emptyForm: StaffForm = {
@@ -107,9 +112,19 @@ function getCurrentMonth() {
 }
 
 const emptySalaryRateForm: SalaryRateForm = {
-  monthlySalary: "",
+  workingDaysPerWeek: "5",
+  workingHoursPerDay: "8",
+  dailyRate: "",
   effectiveFrom: getTodayDate(),
 };
+
+function getEmptyPaymentForm(): PaymentForm {
+  return {
+    amount: "",
+    expenseDate: getTodayDate(),
+    description: "",
+  };
+}
 
 function formatDate(value: string | null) {
   if (!value) return "—";
@@ -131,6 +146,23 @@ function formatCurrency(value: number | string) {
     currency: "PHP",
     minimumFractionDigits: 2,
   }).format(Number(value) || 0);
+}
+
+function getRateDailyAmount(rate: StaffSalaryRateRow) {
+  const workingDays = Number(rate.working_days_per_week) || 5;
+  const dailyRate = Number(rate.daily_rate) || 0;
+
+  // Older records only had monthly_salary. Derive a daily equivalent for display/editing.
+  return dailyRate > 0 ? dailyRate : (Number(rate.monthly_salary) || 0) / (workingDays * 4.33);
+}
+
+function getRateMonthlyEstimate(rate: StaffSalaryRateRow) {
+  const dailyRate = Number(rate.daily_rate) || 0;
+
+  // Preserve the old monthly amount for records created before daily rates were introduced.
+  return dailyRate > 0
+    ? dailyRate * (Number(rate.working_days_per_week) || 5) * 4.33
+    : Number(rate.monthly_salary) || 0;
 }
 
 function formatMonth(value: string) {
@@ -312,7 +344,7 @@ function ActionButton({
 export function Staff() {
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<"staff" | "salary" | "salary-rates">("staff");
+  const [activeTab, setActiveTab] = useState<"staff" | "salary">("staff");
 
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -329,10 +361,6 @@ export function Staff() {
   const [salaryFromDate, setSalaryFromDate] = useState("");
   const [salaryToDate, setSalaryToDate] = useState("");
   const [salaryHistorySearch, setSalaryHistorySearch] = useState("");
-  const [salaryHistoryCategory, setSalaryHistoryCategory] = useState<"all" | "salary" | "bonus">(
-    "all",
-  );
-  const [salaryHistoryFilterOpen, setSalaryHistoryFilterOpen] = useState(false);
   const [salaryMonth, setSalaryMonth] = useState(getCurrentMonth());
   const [selectedSalary, setSelectedSalary] = useState<StaffSalaryRow | null>(null);
 
@@ -341,9 +369,18 @@ export function Staff() {
   const [salaryRateForm, setSalaryRateForm] = useState<SalaryRateForm>(emptySalaryRateForm);
   const [savingSalaryRate, setSavingSalaryRate] = useState(false);
 
+  // Record Salary / Add Bonus dialog state.
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const [paymentCategory, setPaymentCategory] = useState<PaymentCategory>("salary");
+  const [paymentForm, setPaymentForm] = useState<PaymentForm>(getEmptyPaymentForm);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
+
   const [staffPage, setStaffPage] = useState(1);
   const [staffPageSize, setStaffPageSize] = useState(5);
 
+  // Separate search state for Staff Pay Rates only.
+  const [salaryRatesSearch, setSalaryRatesSearch] = useState("");
   const [salaryRatesPage, setSalaryRatesPage] = useState(1);
   const [salaryRatesPageSize, setSalaryRatesPageSize] = useState(5);
 
@@ -352,6 +389,9 @@ export function Staff() {
 
   const [salaryRecordsPage, setSalaryRecordsPage] = useState(1);
   const [salaryRecordsPageSize, setSalaryRecordsPageSize] = useState(5);
+
+  const [bonusRecordsPage, setBonusRecordsPage] = useState(1);
+  const [bonusRecordsPageSize, setBonusRecordsPageSize] = useState(5);
 
   const {
     data: staff = [],
@@ -415,7 +455,7 @@ export function Staff() {
       const { data, error } = await supabase
         .from("staff_salary_rates")
         .select(
-          "id, staff_id, staff_name, monthly_salary, effective_from, effective_to, created_at",
+          "id, staff_id, staff_name, monthly_salary, working_days_per_week, working_hours_per_day, daily_rate, effective_from, effective_to, created_at",
         )
         .order("effective_from", { ascending: false });
 
@@ -473,22 +513,18 @@ export function Staff() {
     });
   }, [salaryRecords, selectedStaffId, salaryFromDate, salaryToDate]);
 
-  const filteredSalaryHistoryRecords = useMemo(() => {
+  // Search applies to both histories. Salary and bonus records are then split into separate lists.
+  const searchedPaymentRecords = useMemo(() => {
     const term = salaryHistorySearch.trim().toLowerCase();
 
+    if (!term) return selectedStaffSalaryRecords;
+
     return selectedStaffSalaryRecords.filter((record) => {
-      if (salaryHistoryCategory !== "all" && record.category !== salaryHistoryCategory) {
-        return false;
-      }
-
-      if (!term) return true;
-
       const description =
         record.description || (record.category === "bonus" ? "Bonus payment" : "Salary payment");
 
       const searchableValues = [
         description,
-        record.category,
         record.expense_date,
         formatDate(record.expense_date),
         String(record.amount),
@@ -497,11 +533,26 @@ export function Staff() {
 
       return searchableValues.some((value) => value.toLowerCase().includes(term));
     });
-  }, [selectedStaffSalaryRecords, salaryHistorySearch, salaryHistoryCategory]);
+  }, [selectedStaffSalaryRecords, salaryHistorySearch]);
 
-  const paginatedSalaryRecords = useMemo(
-    () => getPageItems(filteredSalaryHistoryRecords, salaryRecordsPage, salaryRecordsPageSize),
-    [filteredSalaryHistoryRecords, salaryRecordsPage, salaryRecordsPageSize],
+  const filteredSalaryPayments = useMemo(
+    () => searchedPaymentRecords.filter((record) => record.category === "salary"),
+    [searchedPaymentRecords],
+  );
+
+  const filteredBonusPayments = useMemo(
+    () => searchedPaymentRecords.filter((record) => record.category === "bonus"),
+    [searchedPaymentRecords],
+  );
+
+  const paginatedSalaryPayments = useMemo(
+    () => getPageItems(filteredSalaryPayments, salaryRecordsPage, salaryRecordsPageSize),
+    [filteredSalaryPayments, salaryRecordsPage, salaryRecordsPageSize],
+  );
+
+  const paginatedBonusPayments = useMemo(
+    () => getPageItems(filteredBonusPayments, bonusRecordsPage, bonusRecordsPageSize),
+    [filteredBonusPayments, bonusRecordsPage, bonusRecordsPageSize],
   );
 
   const selectedStaffMonthlyRecords = useMemo(() => {
@@ -547,9 +598,24 @@ export function Staff() {
     [salaryRates],
   );
 
+  // Filter staff members by name or email for the Staff Pay Rates table.
+  const filteredSalaryRatesStaff = useMemo(() => {
+    const term = salaryRatesSearch.trim().toLowerCase();
+
+    if (!term) return staff;
+
+    return staff.filter((person) =>
+      [person.full_name, person.email].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(term),
+      ),
+    );
+  }, [staff, salaryRatesSearch]);
+
   const paginatedSalaryRates = useMemo(
-    () => getPageItems(staff, salaryRatesPage, salaryRatesPageSize),
-    [staff, salaryRatesPage, salaryRatesPageSize],
+    () => getPageItems(filteredSalaryRatesStaff, salaryRatesPage, salaryRatesPageSize),
+    [filteredSalaryRatesStaff, salaryRatesPage, salaryRatesPageSize],
   );
 
   const paginatedSalaryHistory = useMemo(
@@ -589,7 +655,7 @@ export function Staff() {
 
   useEffect(() => {
     setSalaryRatesPage(1);
-  }, [staff.length]);
+  }, [salaryRatesSearch, staff.length]);
 
   useEffect(() => {
     setSalaryHistoryPage(1);
@@ -597,7 +663,8 @@ export function Staff() {
 
   useEffect(() => {
     setSalaryRecordsPage(1);
-  }, [selectedStaffId, salaryFromDate, salaryToDate, salaryHistorySearch, salaryHistoryCategory]);
+    setBonusRecordsPage(1);
+  }, [selectedStaffId, salaryFromDate, salaryToDate, salaryHistorySearch]);
 
   function openAddDialog() {
     setEditingStaff(null);
@@ -621,10 +688,139 @@ export function Staff() {
 
     setSalaryRateStaff(person);
     setSalaryRateForm({
-      monthlySalary: currentRate ? String(currentRate.monthly_salary) : "",
+      workingDaysPerWeek: currentRate ? String(currentRate.working_days_per_week ?? 5) : "5",
+      workingHoursPerDay: currentRate ? String(currentRate.working_hours_per_day ?? 8) : "8",
+      dailyRate: currentRate ? String(getRateDailyAmount(currentRate).toFixed(2)) : "",
       effectiveFrom: getTodayDate(),
     });
     setSalaryRateDialogOpen(true);
+  }
+
+  function openPaymentDialog(category: PaymentCategory) {
+    setPaymentCategory(category);
+    setPaymentForm(getEmptyPaymentForm());
+    setPaymentDialogOpen(true);
+  }
+
+  async function handlePaymentSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!selectedStaff) {
+      toast.error("Please select a staff member.");
+      return;
+    }
+
+    const amount = Number(paymentForm.amount);
+    const label = paymentCategory === "bonus" ? "bonus" : "salary";
+    const description = paymentForm.description.trim();
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error(`Enter a valid ${label} amount greater than zero.`);
+      return;
+    }
+
+    if (!paymentForm.expenseDate) {
+      toast.error("Please select a payment date.");
+      return;
+    }
+
+    if (paymentForm.expenseDate > getTodayDate()) {
+      toast.error("The payment date cannot be in the future.");
+      return;
+    }
+
+    const paymentMonth = paymentForm.expenseDate.slice(0, 7);
+
+    // Ask before recording a second salary payment for the same staff member and month.
+    if (paymentCategory === "salary") {
+      const alreadyPaid = salaryRecords.some(
+        (record) =>
+          record.staff_id === selectedStaff.id &&
+          record.category === "salary" &&
+          record.expense_date.slice(0, 7) === paymentMonth,
+      );
+
+      if (
+        alreadyPaid &&
+        !window.confirm(
+          `A salary payment is already recorded for ${formatMonth(
+            paymentMonth,
+          )}. Record another one?`,
+        )
+      ) {
+        return;
+      }
+    }
+
+    setSavingPayment(true);
+
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError) throw authError;
+
+      const { error: insertError } = await supabase.from("business_expenses").insert({
+        category: paymentCategory,
+        staff_id: selectedStaff.id,
+        description:
+          description || (paymentCategory === "bonus" ? "Bonus payment" : "Salary payment"),
+        amount,
+        expense_date: paymentForm.expenseDate,
+        created_by: user?.id ?? null,
+      });
+
+      if (insertError) throw insertError;
+
+      toast.success(paymentCategory === "bonus" ? "Bonus recorded." : "Salary recorded.");
+
+      setPaymentDialogOpen(false);
+      setPaymentForm(getEmptyPaymentForm());
+      setSalaryMonth(paymentMonth);
+
+      await queryClient.invalidateQueries({ queryKey: ["admin-staff-salary-records"] });
+      await queryClient.invalidateQueries({ queryKey: ["business-expenses"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to save payment.");
+    } finally {
+      setSavingPayment(false);
+    }
+  }
+
+  async function handleDeletePayment(record: StaffSalaryRow) {
+    const confirmed = window.confirm(
+      `Delete this ${record.category} record of ${formatCurrency(record.amount)}? This cannot be undone.`,
+    );
+
+    if (!confirmed) return;
+
+    setDeletingPaymentId(record.id);
+
+    try {
+      const { error: deleteError } = await supabase
+        .from("business_expenses")
+        .delete()
+        .eq("id", record.id);
+
+      if (deleteError) throw deleteError;
+
+      toast.success(
+        record.category === "bonus" ? "Bonus record deleted." : "Salary record deleted.",
+      );
+
+      if (selectedSalary?.id === record.id) {
+        setSelectedSalary(null);
+      }
+
+      await queryClient.invalidateQueries({ queryKey: ["admin-staff-salary-records"] });
+      await queryClient.invalidateQueries({ queryKey: ["business-expenses"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Unable to delete payment record.");
+    } finally {
+      setDeletingPaymentId(null);
+    }
   }
 
   async function handleSalaryRateSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -632,12 +828,28 @@ export function Staff() {
 
     if (!salaryRateStaff) return;
 
-    const monthlySalary = Number(salaryRateForm.monthlySalary);
+    const workingDaysPerWeek = Number(salaryRateForm.workingDaysPerWeek);
+    const workingHoursPerDay = Number(salaryRateForm.workingHoursPerDay);
+    const dailyRate = Number(salaryRateForm.dailyRate);
     const effectiveFrom = salaryRateForm.effectiveFrom;
     const today = getTodayDate();
 
-    if (!Number.isFinite(monthlySalary) || monthlySalary <= 0) {
-      toast.error("Enter a valid monthly salary greater than zero.");
+    if (!Number.isInteger(workingDaysPerWeek) || workingDaysPerWeek < 1 || workingDaysPerWeek > 7) {
+      toast.error("Working days must be between 1 and 7 days per week.");
+      return;
+    }
+
+    if (
+      !Number.isFinite(workingHoursPerDay) ||
+      workingHoursPerDay <= 0 ||
+      workingHoursPerDay > 24
+    ) {
+      toast.error("Working hours must be greater than 0 and no more than 24 hours per day.");
+      return;
+    }
+
+    if (!Number.isFinite(dailyRate) || dailyRate <= 0) {
+      toast.error("Enter a valid daily rate greater than zero.");
       return;
     }
 
@@ -660,16 +872,25 @@ export function Staff() {
       return;
     }
 
+    // Keep monthly_salary populated for compatibility with existing records and reports.
+    const estimatedWeeklySalary = dailyRate * workingDaysPerWeek;
+    const estimatedMonthlySalary = estimatedWeeklySalary * 4.33;
+
+    const ratePayload = {
+      monthly_salary: Number(estimatedMonthlySalary.toFixed(2)),
+      working_days_per_week: workingDaysPerWeek,
+      working_hours_per_day: workingHoursPerDay,
+      daily_rate: dailyRate,
+      staff_name: salaryRateStaff.full_name || "Unnamed Staff",
+    };
+
     setSavingSalaryRate(true);
 
     try {
       if (existingRate && effectiveFrom === existingRate.effective_from) {
         const { error } = await supabase
           .from("staff_salary_rates")
-          .update({
-            monthly_salary: monthlySalary,
-            staff_name: salaryRateStaff.full_name || "Unnamed Staff",
-          })
+          .update(ratePayload)
           .eq("id", existingRate.id);
 
         if (error) throw error;
@@ -687,8 +908,7 @@ export function Staff() {
 
         const { error: insertError } = await supabase.from("staff_salary_rates").insert({
           staff_id: salaryRateStaff.id,
-          staff_name: salaryRateStaff.full_name || "Unnamed Staff",
-          monthly_salary: monthlySalary,
+          ...ratePayload,
           effective_from: effectiveFrom,
           effective_to: null,
         });
@@ -697,7 +917,7 @@ export function Staff() {
       }
 
       toast.success(
-        existingRate ? "Staff salary rate updated." : "Monthly salary added successfully.",
+        existingRate ? "Staff salary rate updated." : "Staff daily salary rate added successfully.",
       );
 
       setSalaryRateDialogOpen(false);
@@ -838,6 +1058,7 @@ export function Staff() {
       await queryClient.invalidateQueries({ queryKey: ["admin-staff"] });
       await queryClient.invalidateQueries({ queryKey: ["admin-staff-salary-records"] });
       await queryClient.invalidateQueries({ queryKey: ["admin-staff-salary-rates"] });
+      await queryClient.invalidateQueries({ queryKey: ["business-expenses"] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Unable to delete staff account.");
     } finally {
@@ -851,32 +1072,165 @@ export function Staff() {
     setSalaryStaffDropdownOpen(false);
     setSelectedSalary(null);
     setSalaryRecordsPage(1);
+    setBonusRecordsPage(1);
   }
 
   function clearSalaryDateFilters() {
     setSalaryFromDate("");
     setSalaryToDate("");
     setSalaryRecordsPage(1);
+    setBonusRecordsPage(1);
   }
 
-  function clearSalaryHistoryFilters() {
-    setSalaryHistoryCategory("all");
-    setSalaryRecordsPage(1);
+  const hasPaymentFilters = !!salaryHistorySearch || !!salaryFromDate || !!salaryToDate;
+
+  // Renders one payment history table. Salary and bonus each get their own table and pagination.
+  function renderPaymentHistory(kind: PaymentCategory) {
+    const isBonus = kind === "bonus";
+    const records = isBonus ? filteredBonusPayments : filteredSalaryPayments;
+    const pageItems = isBonus ? paginatedBonusPayments : paginatedSalaryPayments;
+    const page = isBonus ? bonusRecordsPage : salaryRecordsPage;
+    const pageSize = isBonus ? bonusRecordsPageSize : salaryRecordsPageSize;
+    const setPage = isBonus ? setBonusRecordsPage : setSalaryRecordsPage;
+    const setPageSize = isBonus ? setBonusRecordsPageSize : setSalaryRecordsPageSize;
+    const rangeTotal = records.reduce((total, record) => total + (Number(record.amount) || 0), 0);
+    const noun = isBonus ? "bonus" : "salary";
+
+    return (
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+          <div className="flex items-start gap-3">
+            <div
+              className={`rounded-lg p-2 ${
+                isBonus ? "bg-chart-4/15 text-chart-4" : "bg-primary/15 text-primary"
+              }`}
+            >
+              {isBonus ? <Gift className="h-4 w-4" /> : <Wallet className="h-4 w-4" />}
+            </div>
+            <div>
+              <h3 className="font-semibold">{isBonus ? "Bonus History" : "Salary History"}</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {isBonus ? "Bonuses" : "Salary payments"} recorded for{" "}
+                <span className="font-medium text-foreground">
+                  {selectedStaff?.full_name || "Unnamed Staff"}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="text-right">
+            <p className="text-xs text-muted-foreground">
+              {records.length} {records.length === 1 ? "record" : "records"}
+            </p>
+            <p className="text-sm font-semibold tabular-nums">{formatCurrency(rangeTotal)}</p>
+          </div>
+        </div>
+
+        {salaryLoading ? (
+          <div className="flex min-h-[160px] items-center justify-center gap-3 text-sm text-muted-foreground">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+            Loading {noun} records...
+          </div>
+        ) : salaryError ? (
+          <div className="p-10 text-center text-sm text-destructive">
+            Unable to load {noun} records. Please try again.
+          </div>
+        ) : records.length === 0 ? (
+          <div className="p-10 text-center text-muted-foreground">
+            {isBonus ? (
+              <Gift className="mx-auto mb-3 h-9 w-9 opacity-40" />
+            ) : (
+              <ReceiptText className="mx-auto mb-3 h-9 w-9 opacity-40" />
+            )}
+            <p className="font-medium">
+              {hasPaymentFilters ? `No matching ${noun} records found` : `No ${noun} records found`}
+            </p>
+            <p className="mt-1 text-xs">
+              {hasPaymentFilters
+                ? "Try changing or clearing your search and date filters."
+                : isBonus
+                  ? "Use Add Bonus to record the first bonus for this staff member."
+                  : "Use Record Salary to record the first salary payment for this staff member."}
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-sm">
+                <thead className="bg-secondary/50 text-left text-muted-foreground">
+                  <tr>
+                    <th className="p-3 font-medium">Date</th>
+                    <th className="p-3 font-medium">Description</th>
+                    <th className="p-3 text-right font-medium">Amount</th>
+                    <th className="p-3 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageItems.map((record) => (
+                    <tr key={record.id} className="border-t border-border hover:bg-secondary/30">
+                      <td className="whitespace-nowrap p-3 text-muted-foreground">
+                        {formatDate(record.expense_date)}
+                      </td>
+                      <td className="max-w-[320px] p-3">
+                        <p className="truncate font-medium">
+                          {record.description || (isBonus ? "Bonus payment" : "Salary payment")}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap p-3 text-right font-semibold tabular-nums">
+                        {formatCurrency(record.amount)}
+                      </td>
+                      <td className="p-3">
+                        <div className="flex items-center justify-end gap-1">
+                          <ActionButton
+                            title="View Payment Details"
+                            onClick={() => setSelectedSalary(record)}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </ActionButton>
+                          <ActionButton
+                            title="Delete Payment Record"
+                            onClick={() => void handleDeletePayment(record)}
+                            disabled={deletingPaymentId === record.id}
+                            destructive
+                          >
+                            {deletingPaymentId === record.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-4 w-4" />
+                            )}
+                          </ActionButton>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="px-4 py-3">
+              <Pagination
+                page={page}
+                pageSize={pageSize}
+                totalItems={records.length}
+                onPageChange={setPage}
+                onPageSizeChange={(size) => {
+                  setPageSize(size);
+                  setPage(1);
+                }}
+                itemLabel={isBonus ? "bonus records" : "salary records"}
+              />
+            </div>
+          </>
+        )}
+      </div>
+    );
   }
-
-  // The Filter dialog contains only the category filter.
-  // Date filters are visible directly in the Salary & Bonus History toolbar.
-  const activeSalaryHistoryFilterCount = salaryHistoryCategory !== "all" ? 1 : 0;
-
-  const hasSalaryHistoryFilters =
-    !!salaryHistorySearch || !!salaryFromDate || !!salaryToDate || salaryHistoryCategory !== "all";
 
   return (
     <div className="mt-4 space-y-4 text-foreground">
       <div>
         <h2 className="font-display text-xl font-bold">Staff Management</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Manage staff accounts, monthly salary rates, and individual salary records.
+          Manage staff accounts, staff pay rates, salary payments, and bonuses.
         </p>
       </div>
 
@@ -896,19 +1250,6 @@ export function Staff() {
 
         <button
           type="button"
-          onClick={() => setActiveTab("salary-rates")}
-          className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
-            activeTab === "salary-rates"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Wallet className="h-4 w-4" />
-          Salary
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveTab("salary")}
           className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
             activeTab === "salary"
@@ -916,8 +1257,8 @@ export function Staff() {
               : "border-transparent text-muted-foreground hover:text-foreground"
           }`}
         >
-          <ReceiptText className="h-4 w-4" />
-          Salary Records
+          <Wallet className="h-4 w-4" />
+          Salary & Bonus
         </button>
       </div>
 
@@ -1125,18 +1466,19 @@ export function Staff() {
             )}
           </div>
         </>
-      ) : activeTab === "salary-rates" ? (
+      ) : (
         <>
           <div>
-            <h3 className="font-display text-lg font-semibold">Staff Salary Management</h3>
+            <h3 className="font-display text-lg font-semibold">Staff Salary & Bonus Management</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              Set each staff member's basic monthly salary and manage salary rate changes.
+              Set each staff member's pay rate, then record salary payments and bonuses. Salary and
+              bonus records are kept in separate histories.
             </p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <SalarySummaryCard
-              label="Total Monthly Salary"
+              label="Total Estimated Monthly Salary"
               amount={totalConfiguredMonthlySalary}
               icon={<PhilippinePeso className="h-5 w-5" />}
               accent="primary"
@@ -1149,7 +1491,7 @@ export function Staff() {
                     {staffWithoutSalary}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Staff members without a configured monthly rate.
+                    Staff members without a configured pay rate.
                   </p>
                 </div>
                 <div className="rounded-lg bg-accent/15 p-3 text-accent">
@@ -1162,15 +1504,47 @@ export function Staff() {
           <div className="overflow-hidden rounded-xl border border-border bg-card">
             <div className="flex flex-col gap-2 border-b border-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h3 className="font-semibold">Monthly Salary Rates</h3>
+                <h3 className="font-semibold">Staff Pay Rates</h3>
                 <p className="text-xs text-muted-foreground">
-                  Current configured basic salary for each staff member.
+                  Current working schedule, daily rate, and estimated compensation for each staff
+                  member.
                 </p>
               </div>
               <span className="text-xs text-muted-foreground">
                 {currentSalaryRates.length} configured rate
                 {currentSalaryRates.length === 1 ? "" : "s"}
               </span>
+            </div>
+
+            {/* Staff Pay Rates search */}
+            <div className="border-b border-border p-3">
+              <div className="relative w-full sm:max-w-md">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="salary-rates-search"
+                  value={salaryRatesSearch}
+                  onChange={(event) => {
+                    setSalaryRatesSearch(event.target.value);
+                    setSalaryRatesPage(1);
+                  }}
+                  placeholder="Search staff name or email..."
+                  className="h-10 w-full pl-9 pr-10"
+                />
+
+                {salaryRatesSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSalaryRatesSearch("");
+                      setSalaryRatesPage(1);
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {isLoading || salaryRatesLoading ? (
@@ -1184,20 +1558,28 @@ export function Staff() {
                   ? salaryRatesQueryError.message
                   : "Unable to load salary information."}
               </div>
-            ) : staff.length === 0 ? (
+            ) : filteredSalaryRatesStaff.length === 0 ? (
               <div className="p-10 text-center text-muted-foreground">
                 <Users className="mx-auto mb-3 h-9 w-9 opacity-40" />
-                <p className="font-medium">No staff members available</p>
-                <p className="mt-1 text-xs">Add staff accounts before setting monthly salaries.</p>
+                <p className="font-medium">
+                  {salaryRatesSearch ? "No matching staff found." : "No staff members available"}
+                </p>
+                <p className="mt-1 text-xs">
+                  {salaryRatesSearch
+                    ? "Try searching with a different name or email."
+                    : "Add staff accounts before setting pay rates."}
+                </p>
               </div>
             ) : (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-sm">
+                  <table className="w-full min-w-[980px] text-sm">
                     <thead className="bg-secondary/50 text-left text-muted-foreground">
                       <tr>
                         <th className="p-3 font-medium">Staff Member</th>
-                        <th className="p-3 font-medium">Monthly Salary</th>
+                        <th className="p-3 font-medium">Daily Rate</th>
+                        <th className="p-3 font-medium">Working Schedule</th>
+                        <th className="p-3 font-medium">Est. Monthly</th>
                         <th className="p-3 font-medium">Effective From</th>
                         <th className="p-3 font-medium">Status</th>
                         <th className="p-3 text-right font-medium">Action</th>
@@ -1230,12 +1612,22 @@ export function Staff() {
                             </td>
                             <td className="p-3 font-semibold tabular-nums">
                               {currentRate ? (
-                                formatCurrency(currentRate.monthly_salary)
+                                formatCurrency(getRateDailyAmount(currentRate))
                               ) : (
                                 <span className="font-normal text-muted-foreground">
                                   Not configured
                                 </span>
                               )}
+                            </td>
+                            <td className="p-3 text-muted-foreground">
+                              {currentRate
+                                ? `${currentRate.working_days_per_week ?? 5} days/week · ${currentRate.working_hours_per_day ?? 8} hrs/day`
+                                : "—"}
+                            </td>
+                            <td className="p-3 font-semibold tabular-nums">
+                              {currentRate
+                                ? formatCurrency(getRateMonthlyEstimate(currentRate))
+                                : "—"}
                             </td>
                             <td className="p-3 text-muted-foreground">
                               {currentRate ? formatDate(currentRate.effective_from) : "—"}
@@ -1252,7 +1644,7 @@ export function Staff() {
                               )}
                               {history.length > 1 && (
                                 <p className="mt-1 text-xs text-muted-foreground">
-                                  {history.length} salary versions
+                                  {history.length} pay rate versions
                                 </p>
                               )}
                             </td>
@@ -1265,7 +1657,7 @@ export function Staff() {
                                   onClick={() => openSalaryRateDialog(person)}
                                 >
                                   <Pencil className="mr-2 h-3.5 w-3.5" />
-                                  {currentRate ? "Edit Salary" : "Set Salary"}
+                                  {currentRate ? "Edit Pay Rate" : "Set Pay Rate"}
                                 </Button>
                               </div>
                             </td>
@@ -1279,7 +1671,7 @@ export function Staff() {
                   <Pagination
                     page={salaryRatesPage}
                     pageSize={salaryRatesPageSize}
-                    totalItems={staff.length}
+                    totalItems={filteredSalaryRatesStaff.length}
                     onPageChange={setSalaryRatesPage}
                     onPageSizeChange={(size) => {
                       setSalaryRatesPageSize(size);
@@ -1292,104 +1684,10 @@ export function Staff() {
             )}
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <div className="border-b border-border px-4 py-3">
-              <div className="flex items-center gap-2">
-                <History className="h-4 w-4 text-muted-foreground" />
-                <h3 className="font-semibold">Salary Rate History</h3>
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Previous salary amounts and their effective periods are retained here.
-              </p>
-            </div>
-
-            {salaryRatesLoading ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">
-                Loading salary history...
-              </div>
-            ) : salaryRatesError ? (
-              <div className="p-8 text-center text-sm text-destructive">
-                Unable to load salary history.
-              </div>
-            ) : salaryRates.length === 0 ? (
-              <div className="p-8 text-center text-muted-foreground">
-                <History className="mx-auto mb-3 h-8 w-8 opacity-40" />
-                <p className="text-sm font-medium">No salary history yet</p>
-                <p className="mt-1 text-xs">
-                  Set a monthly salary for a staff member to create the first record.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[700px] text-sm">
-                    <thead className="bg-secondary/50 text-left text-muted-foreground">
-                      <tr>
-                        <th className="p-3 font-medium">Staff Member</th>
-                        <th className="p-3 font-medium">Monthly Salary</th>
-                        <th className="p-3 font-medium">Effective From</th>
-                        <th className="p-3 font-medium">Effective To</th>
-                        <th className="p-3 font-medium">Rate Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paginatedSalaryHistory.map((rate) => (
-                        <tr key={rate.id} className="border-t border-border">
-                          <td className="p-3 font-medium">{rate.staff_name}</td>
-                          <td className="p-3 font-semibold tabular-nums">
-                            {formatCurrency(rate.monthly_salary)}
-                          </td>
-                          <td className="p-3 text-muted-foreground">
-                            {formatDate(rate.effective_from)}
-                          </td>
-                          <td className="p-3 text-muted-foreground">
-                            {rate.effective_to ? formatDate(rate.effective_to) : "Present"}
-                          </td>
-                          <td className="p-3">
-                            {rate.effective_to === null ? (
-                              <span className="inline-flex rounded-full bg-primary/15 px-2.5 py-1 text-xs font-semibold text-primary">
-                                Current
-                              </span>
-                            ) : (
-                              <span className="inline-flex rounded-full bg-secondary px-2.5 py-1 text-xs font-semibold text-muted-foreground">
-                                Previous
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="px-4 py-3">
-                  <Pagination
-                    page={salaryHistoryPage}
-                    pageSize={salaryHistoryPageSize}
-                    totalItems={salaryRates.length}
-                    onPageChange={setSalaryHistoryPage}
-                    onPageSizeChange={(size) => {
-                      setSalaryHistoryPageSize(size);
-                      setSalaryHistoryPage(1);
-                    }}
-                    itemLabel="salary rate records"
-                  />
-                </div>
-              </>
-            )}
-          </div>
-
-          <p className="text-xs text-muted-foreground">
-            Configured monthly salaries are reference amounts only. They do not automatically create
-            salary expenses or mark staff as paid. Record actual payments separately under Salary
-            Records.
-          </p>
-        </>
-      ) : (
-        <>
-          <div>
-            <h3 className="font-display text-lg font-semibold">Staff Salary Records</h3>
+          <div className="pt-2">
+            <h3 className="font-display text-lg font-semibold">Salary & Bonus Payments</h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              Review salary payments and bonuses recorded for each staff member.
+              Select a staff member to record a salary payment or bonus and review their history.
             </p>
           </div>
 
@@ -1480,6 +1778,24 @@ export function Staff() {
                 </span>
               </div>
             )}
+
+            {selectedStaff && (
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+                <Button type="button" size="sm" onClick={() => openPaymentDialog("salary")}>
+                  <Wallet className="mr-2 h-4 w-4" />
+                  Record Salary
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openPaymentDialog("bonus")}
+                >
+                  <Gift className="mr-2 h-4 w-4" />
+                  Add Bonus
+                </Button>
+              </div>
+            )}
           </div>
 
           {!selectedStaff ? (
@@ -1567,205 +1883,184 @@ export function Staff() {
                 />
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <div className="flex flex-col gap-3 border-b border-border p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="font-semibold">Salary & Bonus History</h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Payment records for{" "}
-                        <span className="font-medium text-foreground">
-                          {selectedStaff.full_name || "Unnamed Staff"}
-                        </span>
-                      </p>
-                    </div>
-
-                    <span className="text-xs text-muted-foreground">
-                      {filteredSalaryHistoryRecords.length}{" "}
-                      {filteredSalaryHistoryRecords.length === 1 ? "record" : "records"}
-                    </span>
+              <div className="rounded-xl border border-border bg-card p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[220px] flex-1">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      id="salary-history-search"
+                      value={salaryHistorySearch}
+                      onChange={(event) => setSalaryHistorySearch(event.target.value)}
+                      placeholder="Search description, date, or amount..."
+                      className="h-10 w-full pl-9 pr-9"
+                    />
+                    {salaryHistorySearch && (
+                      <button
+                        type="button"
+                        onClick={() => setSalaryHistorySearch("")}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label="Clear search"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
 
-                  {/* Search, Date Range, and Filter */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Search */}
-                    <div className="relative min-w-[220px] flex-1">
-                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        id="salary-history-search"
-                        value={salaryHistorySearch}
-                        onChange={(event) => {
-                          setSalaryHistorySearch(event.target.value);
-                          setSalaryRecordsPage(1);
-                        }}
-                        placeholder="Search description, date, or amount..."
-                        className="h-10 w-full pl-9 pr-9"
-                      />
-                      {salaryHistorySearch && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSalaryHistorySearch("");
-                            setSalaryRecordsPage(1);
-                          }}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                          aria-label="Clear search"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
+                  <div className="w-full shrink-0 sm:w-[160px]">
+                    <Label htmlFor="salary-from-date" className="sr-only">
+                      From Date
+                    </Label>
+                    <Input
+                      id="salary-from-date"
+                      type="date"
+                      value={salaryFromDate}
+                      max={salaryToDate || undefined}
+                      onChange={(event) => setSalaryFromDate(event.target.value)}
+                      aria-label="From Date"
+                      title="From Date"
+                      className="h-10 w-full [color-scheme:dark]"
+                    />
+                  </div>
 
-                    {/* From Date */}
-                    <div className="w-full shrink-0 sm:w-[160px]">
-                      <Label htmlFor="salary-from-date" className="sr-only">
-                        From Date
-                      </Label>
-                      <Input
-                        id="salary-from-date"
-                        type="date"
-                        value={salaryFromDate}
-                        max={salaryToDate || undefined}
-                        onChange={(event) => {
-                          setSalaryFromDate(event.target.value);
-                          setSalaryRecordsPage(1);
-                        }}
-                        aria-label="From Date"
-                        title="From Date"
-                        className="h-10 w-full [color-scheme:dark]"
-                      />
-                    </div>
+                  <div className="w-full shrink-0 sm:w-[160px]">
+                    <Label htmlFor="salary-to-date" className="sr-only">
+                      To Date
+                    </Label>
+                    <Input
+                      id="salary-to-date"
+                      type="date"
+                      value={salaryToDate}
+                      min={salaryFromDate || undefined}
+                      onChange={(event) => setSalaryToDate(event.target.value)}
+                      aria-label="To Date"
+                      title="To Date"
+                      className="h-10 w-full [color-scheme:dark]"
+                    />
+                  </div>
 
-                    {/* To Date */}
-                    <div className="w-full shrink-0 sm:w-[160px]">
-                      <Label htmlFor="salary-to-date" className="sr-only">
-                        To Date
-                      </Label>
-                      <Input
-                        id="salary-to-date"
-                        type="date"
-                        value={salaryToDate}
-                        min={salaryFromDate || undefined}
-                        onChange={(event) => {
-                          setSalaryToDate(event.target.value);
-                          setSalaryRecordsPage(1);
-                        }}
-                        aria-label="To Date"
-                        title="To Date"
-                        className="h-10 w-full [color-scheme:dark]"
-                      />
-                    </div>
-
-                    {/* Category Filter Dialog Button */}
+                  {(salaryFromDate || salaryToDate) && (
                     <Button
                       type="button"
-                      variant="outline"
-                      className="h-10 shrink-0"
-                      onClick={() => setSalaryHistoryFilterOpen(true)}
+                      variant="ghost"
+                      className="h-10 shrink-0 text-muted-foreground"
+                      onClick={clearSalaryDateFilters}
                     >
-                      <Filter className="mr-2 h-4 w-4" />
-                      Filter
-                      {activeSalaryHistoryFilterCount > 0 && (
-                        <span className="ml-2 rounded-full bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground">
-                          {activeSalaryHistoryFilterCount}
-                        </span>
-                      )}
+                      Clear dates
                     </Button>
-                  </div>
+                  )}
                 </div>
-
-                {salaryLoading ? (
-                  <div className="flex min-h-[220px] items-center justify-center gap-3 text-sm text-muted-foreground">
-                    <Loader2 className="h-5 w-5 animate-spin text-primary" />
-                    Loading salary records...
-                  </div>
-                ) : salaryError ? (
-                  <div className="p-10 text-center text-sm text-destructive">
-                    Unable to load salary records. Please try again.
-                  </div>
-                ) : filteredSalaryHistoryRecords.length === 0 ? (
-                  <div className="p-10 text-center text-muted-foreground">
-                    <ReceiptText className="mx-auto mb-3 h-9 w-9 opacity-40" />
-                    <p className="font-medium">
-                      {hasSalaryHistoryFilters
-                        ? "No matching salary or bonus records found"
-                        : "No salary or bonus records found"}
-                    </p>
-                    <p className="mt-1 text-xs">
-                      {hasSalaryHistoryFilters
-                        ? "Try changing or clearing your search and filters."
-                        : "Salary and bonus entries recorded for this staff member will appear here."}
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    <div className="overflow-x-auto">
-                      <table className="w-full min-w-[720px] text-sm">
-                        <thead className="bg-secondary/50 text-left text-muted-foreground">
-                          <tr>
-                            <th className="p-3 font-medium">Date</th>
-                            <th className="p-3 font-medium">Type</th>
-                            <th className="p-3 font-medium">Description</th>
-                            <th className="p-3 text-right font-medium">Amount</th>
-                            <th className="p-3 text-right font-medium">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {paginatedSalaryRecords.map((record) => (
-                            <tr
-                              key={record.id}
-                              className="border-t border-border hover:bg-secondary/30"
-                            >
-                              <td className="whitespace-nowrap p-3 text-muted-foreground">
-                                {formatDate(record.expense_date)}
-                              </td>
-                              <td className="p-3">
-                                <SalaryCategoryBadge category={record.category} />
-                              </td>
-                              <td className="max-w-[300px] p-3">
-                                <p className="truncate font-medium">
-                                  {record.description ||
-                                    (record.category === "bonus"
-                                      ? "Bonus payment"
-                                      : "Salary payment")}
-                                </p>
-                              </td>
-                              <td className="whitespace-nowrap p-3 text-right font-semibold tabular-nums">
-                                {formatCurrency(record.amount)}
-                              </td>
-                              <td className="p-3">
-                                <div className="flex justify-end">
-                                  <ActionButton
-                                    title="View Payment Details"
-                                    onClick={() => setSelectedSalary(record)}
-                                  >
-                                    <Eye className="h-4 w-4" />
-                                  </ActionButton>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="px-4 py-3">
-                      <Pagination
-                        page={salaryRecordsPage}
-                        pageSize={salaryRecordsPageSize}
-                        totalItems={filteredSalaryHistoryRecords.length}
-                        onPageChange={setSalaryRecordsPage}
-                        onPageSizeChange={(size) => {
-                          setSalaryRecordsPageSize(size);
-                          setSalaryRecordsPage(1);
-                        }}
-                        itemLabel="payment records"
-                      />
-                    </div>
-                  </>
-                )}
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Search and date filters apply to both the salary and bonus histories below.
+                </p>
               </div>
+
+              {renderPaymentHistory("salary")}
+              {renderPaymentHistory("bonus")}
             </>
           )}
+
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-muted-foreground" />
+                <h3 className="font-semibold">Salary Rate History</h3>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Previous daily rates, working schedules, and their effective periods are retained
+                here.
+              </p>
+            </div>
+
+            {salaryRatesLoading ? (
+              <div className="p-8 text-center text-sm text-muted-foreground">
+                Loading salary history...
+              </div>
+            ) : salaryRatesError ? (
+              <div className="p-8 text-center text-sm text-destructive">
+                Unable to load salary history.
+              </div>
+            ) : salaryRates.length === 0 ? (
+              <div className="p-8 text-center text-muted-foreground">
+                <History className="mx-auto mb-3 h-8 w-8 opacity-40" />
+                <p className="text-sm font-medium">No salary history yet</p>
+                <p className="mt-1 text-xs">
+                  Set a daily rate and working schedule for a staff member to create the first
+                  record.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[980px] text-sm">
+                    <thead className="bg-secondary/50 text-left text-muted-foreground">
+                      <tr>
+                        <th className="p-3 font-medium">Staff Member</th>
+                        <th className="p-3 font-medium">Daily Rate</th>
+                        <th className="p-3 font-medium">Working Schedule</th>
+                        <th className="p-3 font-medium">Est. Monthly</th>
+                        <th className="p-3 font-medium">Effective From</th>
+                        <th className="p-3 font-medium">Effective To</th>
+                        <th className="p-3 font-medium">Rate Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedSalaryHistory.map((rate) => (
+                        <tr key={rate.id} className="border-t border-border">
+                          <td className="p-3 font-medium">{rate.staff_name}</td>
+                          <td className="p-3 font-semibold tabular-nums">
+                            {formatCurrency(getRateDailyAmount(rate))}
+                          </td>
+                          <td className="p-3 text-muted-foreground">
+                            {`${rate.working_days_per_week ?? 5} days/week · ${rate.working_hours_per_day ?? 8} hrs/day`}
+                          </td>
+                          <td className="p-3 font-semibold tabular-nums">
+                            {formatCurrency(getRateMonthlyEstimate(rate))}
+                          </td>
+                          <td className="p-3 text-muted-foreground">
+                            {formatDate(rate.effective_from)}
+                          </td>
+                          <td className="p-3 text-muted-foreground">
+                            {rate.effective_to ? formatDate(rate.effective_to) : "Present"}
+                          </td>
+                          <td className="p-3">
+                            {rate.effective_to === null ? (
+                              <span className="inline-flex rounded-full bg-primary/15 px-2.5 py-1 text-xs font-semibold text-primary">
+                                Current
+                              </span>
+                            ) : (
+                              <span className="inline-flex rounded-full bg-secondary px-2.5 py-1 text-xs font-semibold text-muted-foreground">
+                                Previous
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="px-4 py-3">
+                  <Pagination
+                    page={salaryHistoryPage}
+                    pageSize={salaryHistoryPageSize}
+                    totalItems={salaryRates.length}
+                    onPageChange={setSalaryHistoryPage}
+                    onPageSizeChange={(size) => {
+                      setSalaryHistoryPageSize(size);
+                      setSalaryHistoryPage(1);
+                    }}
+                    itemLabel="salary rate records"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            Estimated weekly pay is the daily rate multiplied by working days per week. Estimated
+            monthly pay uses 4.33 weeks per month. These are reference amounts only; they do not
+            automatically create salary expenses or mark staff as paid. Record actual payments and
+            bonuses in the Salary & Bonus Payments section above.
+          </p>
         </>
       )}
 
@@ -1894,56 +2189,142 @@ export function Staff() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-[460px]">
+        <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>
               {salaryRateStaff && getCurrentRate(salaryRateStaff.id)
-                ? "Update Monthly Salary"
-                : "Set Monthly Salary"}
+                ? "Update Staff Pay Rate"
+                : "Set Staff Pay Rate"}
             </DialogTitle>
             <DialogDescription>
-              Configure the basic monthly salary for{" "}
+              Set the working days, daily working hours, and daily rate for{" "}
               <span className="font-semibold text-foreground">
                 {salaryRateStaff?.full_name || "this staff member"}
               </span>
-              . Previous salary rates will remain in the history.
+              . Previous rate settings will remain in the history.
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSalaryRateSubmit} className="space-y-4">
             {salaryRateStaff && getCurrentRate(salaryRateStaff.id) && (
               <div className="rounded-lg border border-border bg-secondary/40 p-3">
-                <p className="text-xs text-muted-foreground">Current Monthly Salary</p>
-                <p className="mt-1 font-display text-xl font-bold tabular-nums">
-                  {formatCurrency(getCurrentRate(salaryRateStaff.id)!.monthly_salary)}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">Current Pay Setup</p>
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="text-xs text-muted-foreground">Daily Rate</p>
+                    <p className="font-display text-lg font-bold tabular-nums">
+                      {formatCurrency(getRateDailyAmount(getCurrentRate(salaryRateStaff.id)!))}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Working Schedule</p>
+                    <p className="font-semibold">
+                      {getCurrentRate(salaryRateStaff.id)!.working_days_per_week ?? 5} days/week
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {getCurrentRate(salaryRateStaff.id)!.working_hours_per_day ?? 8} hours/day
+                    </p>
+                  </div>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
                   Effective since {formatDate(getCurrentRate(salaryRateStaff.id)!.effective_from)}
                 </p>
               </div>
             )}
 
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="working-days-per-week">Working Days per Week</Label>
+                <Input
+                  id="working-days-per-week"
+                  type="number"
+                  min="1"
+                  max="7"
+                  step="1"
+                  value={salaryRateForm.workingDaysPerWeek}
+                  onChange={(event) =>
+                    setSalaryRateForm((current) => ({
+                      ...current,
+                      workingDaysPerWeek: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. 5"
+                  required
+                />
+                <p className="text-xs text-muted-foreground">Enter 1 to 7 days per week.</p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="working-hours-per-day">Working Hours per Day</Label>
+                <Input
+                  id="working-hours-per-day"
+                  type="number"
+                  min="0.25"
+                  max="24"
+                  step="0.25"
+                  value={salaryRateForm.workingHoursPerDay}
+                  onChange={(event) =>
+                    setSalaryRateForm((current) => ({
+                      ...current,
+                      workingHoursPerDay: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. 8"
+                  required
+                />
+                <p className="text-xs text-muted-foreground">Enter the hours per working day.</p>
+              </div>
+            </div>
+
             <div className="space-y-2">
-              <Label htmlFor="monthly-salary">Basic Monthly Salary (₱)</Label>
+              <Label htmlFor="daily-rate">Daily Rate (₱)</Label>
               <Input
-                id="monthly-salary"
+                id="daily-rate"
                 type="number"
                 min="0.01"
                 step="0.01"
-                value={salaryRateForm.monthlySalary}
+                value={salaryRateForm.dailyRate}
                 onChange={(event) =>
                   setSalaryRateForm((current) => ({
                     ...current,
-                    monthlySalary: event.target.value,
+                    dailyRate: event.target.value,
                   }))
                 }
-                placeholder="e.g. 15000"
+                placeholder="e.g. 500"
                 required
               />
               <p className="text-xs text-muted-foreground">
-                Enter the agreed basic monthly salary, excluding bonuses.
+                Enter the agreed amount paid for one working day.
               </p>
             </div>
+
+            {Number(salaryRateForm.dailyRate) > 0 &&
+              Number(salaryRateForm.workingDaysPerWeek) >= 1 && (
+                <div className="grid grid-cols-1 gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 sm:grid-cols-2">
+                  <div>
+                    <p className="text-xs text-muted-foreground">Estimated Weekly Salary</p>
+                    <p className="mt-1 font-display text-lg font-bold tabular-nums">
+                      {formatCurrency(
+                        Number(salaryRateForm.dailyRate) *
+                          Number(salaryRateForm.workingDaysPerWeek),
+                      )}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Estimated Monthly Salary</p>
+                    <p className="mt-1 font-display text-lg font-bold tabular-nums">
+                      {formatCurrency(
+                        Number(salaryRateForm.dailyRate) *
+                          Number(salaryRateForm.workingDaysPerWeek) *
+                          4.33,
+                      )}
+                    </p>
+                  </div>
+                  <p className="text-xs text-muted-foreground sm:col-span-2">
+                    Monthly estimate uses 4.33 weeks per month and is for reference only.
+                  </p>
+                </div>
+              )}
 
             <div className="space-y-2">
               <Label htmlFor="salary-effective-from">Effective From</Label>
@@ -1981,7 +2362,104 @@ export function Staff() {
               </Button>
               <Button type="submit" disabled={savingSalaryRate}>
                 {savingSalaryRate && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Save Salary
+                Save Pay Rate
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Record salary / add bonus dialog */}
+      <Dialog
+        open={paymentDialogOpen}
+        onOpenChange={(open) => {
+          if (!savingPayment) setPaymentDialogOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>{paymentCategory === "bonus" ? "Add Bonus" : "Record Salary"}</DialogTitle>
+            <DialogDescription>
+              {paymentCategory === "bonus" ? "Record a bonus" : "Record a salary payment"} for{" "}
+              <span className="font-semibold text-foreground">
+                {selectedStaff?.full_name || "this staff member"}
+              </span>
+              .
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handlePaymentSubmit} className="space-y-4">
+            {paymentCategory === "salary" && selectedStaff && getCurrentRate(selectedStaff.id) && (
+              <p className="rounded-lg border border-border bg-secondary/40 p-3 text-xs text-muted-foreground">
+                Estimated monthly pay from the current rate:{" "}
+                <span className="font-semibold text-foreground">
+                  {formatCurrency(getRateMonthlyEstimate(getCurrentRate(selectedStaff.id)!))}
+                </span>
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <Label htmlFor="payment-amount">
+                {paymentCategory === "bonus" ? "Bonus Amount (₱)" : "Salary Amount (₱)"}
+              </Label>
+              <Input
+                id="payment-amount"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={paymentForm.amount}
+                onChange={(event) =>
+                  setPaymentForm((current) => ({ ...current, amount: event.target.value }))
+                }
+                placeholder={
+                  paymentCategory === "bonus" ? "Enter bonus amount" : "Enter salary amount"
+                }
+                required
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="payment-date">Payment Date</Label>
+              <Input
+                id="payment-date"
+                type="date"
+                max={getTodayDate()}
+                value={paymentForm.expenseDate}
+                onChange={(event) =>
+                  setPaymentForm((current) => ({ ...current, expenseDate: event.target.value }))
+                }
+                required
+                className="[color-scheme:dark]"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="payment-description">Description / Notes (Optional)</Label>
+              <Input
+                id="payment-description"
+                value={paymentForm.description}
+                onChange={(event) =>
+                  setPaymentForm((current) => ({ ...current, description: event.target.value }))
+                }
+                placeholder={
+                  paymentCategory === "bonus" ? "e.g. Holiday bonus" : "e.g. November salary"
+                }
+                maxLength={250}
+              />
+            </div>
+
+            <DialogFooter className="gap-2 sm:gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPaymentDialogOpen(false)}
+                disabled={savingPayment}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingPayment}>
+                {savingPayment && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {paymentCategory === "bonus" ? "Save Bonus" : "Save Salary"}
               </Button>
             </DialogFooter>
           </form>
@@ -2023,54 +2501,6 @@ export function Staff() {
             >
               {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Delete Account
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Salary history category filter dialog */}
-      <Dialog open={salaryHistoryFilterOpen} onOpenChange={setSalaryHistoryFilterOpen}>
-        <DialogContent className="sm:max-w-[440px]">
-          <DialogHeader>
-            <DialogTitle>Salary & Bonus Filters</DialogTitle>
-            <DialogDescription>
-              Filter this staff member's payment history by category.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="salary-history-category">Category</Label>
-              <Select
-                value={salaryHistoryCategory}
-                onValueChange={(value) => {
-                  setSalaryHistoryCategory(value as "all" | "salary" | "bonus");
-                  setSalaryRecordsPage(1);
-                }}
-              >
-                <SelectTrigger id="salary-history-category" className="h-10 w-full">
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent position="popper" className="max-h-60">
-                  <SelectItem value="all">All Categories</SelectItem>
-                  <SelectItem value="salary">Salary</SelectItem>
-                  <SelectItem value="bonus">Bonus</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-between sm:gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={clearSalaryHistoryFilters}
-              disabled={activeSalaryHistoryFilterCount === 0}
-            >
-              Clear All
-            </Button>
-            <Button type="button" onClick={() => setSalaryHistoryFilterOpen(false)}>
-              Apply Filters
             </Button>
           </DialogFooter>
         </DialogContent>

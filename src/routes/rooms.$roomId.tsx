@@ -347,8 +347,12 @@ function RoomPage() {
   const [roomPayRef, setRoomPayRef] = useState("");
   const [roomProof, setRoomProof] = useState<ProofFile>(null);
 
-  // Food payment can be completed only after the room payment is verified.
+  // Food GCash proof is submitted at booking; staff can verify it after room payment.
   const [foodPayment, setFoodPayment] = useState<PaymentMethod>("cash");
+  const [foodPayerName, setFoodPayerName] = useState("");
+  const [foodPayerAccount, setFoodPayerAccount] = useState("");
+  const [foodPayRef, setFoodPayRef] = useState("");
+  const [foodProof, setFoodProof] = useState<ProofFile>(null);
 
   const [receipt, setReceipt] = useState<null | {
     ref: string;
@@ -359,6 +363,7 @@ function RoomPage() {
     roomPayment: PaymentMethod;
     foodPayment: PaymentMethod | null;
     roomProofMessage: string | null;
+    foodProofMessage: string | null;
     roomTotal: number;
     foodTotal: number;
     items: {
@@ -479,12 +484,10 @@ function RoomPage() {
     return null;
   };
 
-  const validateGCash = (
+  const validateGCashPayer = (
     method: PaymentMethod,
     name: string,
     account: string,
-    reference: string,
-    proof: ProofFile,
     label: string,
   ): string | null => {
     if (method !== "gcash") return null;
@@ -496,6 +499,21 @@ function RoomPage() {
     if (!/^[0-9+ -]{7,20}$/.test(account.trim())) {
       return `Enter a valid ${label} GCash account number.`;
     }
+
+    return null;
+  };
+
+  const validateGCash = (
+    method: PaymentMethod,
+    name: string,
+    account: string,
+    reference: string,
+    proof: ProofFile,
+    label: string,
+  ): string | null => {
+    const payerError = validateGCashPayer(method, name, account, label);
+    if (payerError) return payerError;
+    if (method !== "gcash") return null;
 
     if (reference.trim().length < 4) {
       return `Enter the ${label} GCash transaction reference.`;
@@ -597,6 +615,21 @@ function RoomPage() {
       return;
     }
 
+    if (hasFood) {
+      const foodPaymentError = validateGCash(
+        foodPayment,
+        foodPayerName,
+        foodPayerAccount,
+        foodPayRef,
+        foodProof,
+        "food payment",
+      );
+      if (foodPaymentError) {
+        toast.error(foodPaymentError);
+        return;
+      }
+    }
+
     if (roomPayment === "gcash" && !settings?.ewallet_account_number) {
       toast.error("The business GCash account has not been configured yet.");
       return;
@@ -637,11 +670,11 @@ function RoomPage() {
         _payer_account: roomPayment === "gcash" ? roomPayerAccount.trim() : null,
         _payment_ref: roomPayment === "gcash" ? roomPayRef.trim() : null,
 
-        // Food payment is recorded separately and completed after room verification.
+        // Food payment has separate details and proof, even when submitted with the room booking.
         _food_payment_method: hasFood ? foodPayment : "cash",
-        _food_payer_name: null,
-        _food_payer_account: null,
-        _food_payment_ref: null,
+        _food_payer_name: hasFood && foodPayment === "gcash" ? foodPayerName.trim() : null,
+        _food_payer_account: hasFood && foodPayment === "gcash" ? foodPayerAccount.trim() : null,
+        _food_payment_ref: hasFood && foodPayment === "gcash" ? foodPayRef.trim() : null,
       });
 
       if (error) {
@@ -680,6 +713,7 @@ function RoomPage() {
       }
 
       let roomProofMessage: string | null = null;
+      let foodProofMessage: string | null = null;
 
       if (roomPayment === "gcash" && roomProof) {
         roomProofMessage = await uploadPaymentProof({
@@ -692,6 +726,34 @@ function RoomPage() {
         });
       }
 
+      if (hasFood && foodPayment === "gcash" && foodProof) {
+        const { data: foodOrder, error: foodOrderError } = await supabase
+          .from("food_orders")
+          .select("id")
+          .eq("reservation_id", resId as string)
+          .maybeSingle();
+
+        if (foodOrderError) {
+          foodProofMessage = `Food payment proof could not be submitted: ${errMsg(foodOrderError)}`;
+        } else if (!foodOrder) {
+          foodProofMessage =
+            "The food order could not be found. Submit its GCash proof from My Bookings after room payment is verified.";
+        } else {
+          const proofError = await uploadPaymentProof({
+            targetType: "food_order",
+            targetId: foodOrder.id,
+            file: foodProof,
+            reference: foodPayRef,
+            payerName: foodPayerName,
+            payerAccount: foodPayerAccount,
+          });
+
+          if (proofError) {
+            foodProofMessage = `Food payment proof could not be submitted: ${proofError}`;
+          }
+        }
+      }
+
       setReceipt({
         ref: reservation?.reference_code ?? "",
         date,
@@ -701,6 +763,7 @@ function RoomPage() {
         roomPayment,
         foodPayment: hasFood ? foodPayment : null,
         roomProofMessage,
+        foodProofMessage,
         roomTotal,
         foodTotal,
         items: cart.items.map((item) => ({
@@ -726,9 +789,9 @@ function RoomPage() {
 
       setStep(4);
 
-      if (roomProofMessage) {
+      if (roomProofMessage || foodProofMessage) {
         toast.warning(
-          "Your booking was created, but the room payment proof could not be submitted. Please contact SONARA before paying again.",
+          "Your booking was created, but a GCash proof could not be submitted. Review the message on your confirmation and contact SONARA before paying again.",
         );
       } else {
         toast.success("Your booking has been submitted.");
@@ -911,11 +974,20 @@ function RoomPage() {
 
                   <p className="mt-1 text-sm font-semibold">{peso(receipt.foodTotal)}</p>
 
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {receipt.foodPayment === "cash"
-                      ? "Pay at the venue after your room payment is verified."
-                      : "Submit your GCash proof from My Bookings after your room payment is verified."}
-                  </p>
+                  {receipt.foodPayment === "cash" ? (
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      Pay at the venue after your room payment is verified.
+                    </p>
+                  ) : receipt.foodProofMessage ? (
+                    <p className="mt-2 text-sm text-destructive">
+                      {receipt.foodProofMessage} Please contact SONARA before paying again.
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      GCash screenshot submitted. SONARA can verify it after the room payment is
+                      verified.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -1245,7 +1317,9 @@ function RoomPage() {
                   </div>
 
                   <p className="text-xs text-muted-foreground">
-                    Pay for the room first. Food payment is available after room payment verification.
+                    {foodPayment === "gcash"
+                      ? "Submit separate GCash proofs for the room and food here. Food payment can be verified after the room payment."
+                      : "Pay for the room first. Cash food payment is available after room payment verification."}
                   </p>
                 </div>
 
@@ -1299,9 +1373,25 @@ function RoomPage() {
                         Pay at the lounge after your room payment is verified.
                       </p>
                     ) : (
-                      <p className="text-sm text-muted-foreground">
-                        Submit your GCash proof from My Bookings after your room payment is verified.
-                      </p>
+                      <div className="space-y-3">
+                        <p className="text-sm text-muted-foreground">
+                          Send the food amount as a separate transfer and submit its transaction
+                          reference and screenshot here. SONARA can verify it after your room
+                          payment is verified.
+                        </p>
+                        <GCashDetails
+                          settings={settings}
+                          payerName={foodPayerName}
+                          setPayerName={setFoodPayerName}
+                          payerAccount={foodPayerAccount}
+                          setPayerAccount={setFoodPayerAccount}
+                          payRef={foodPayRef}
+                          setPayRef={setFoodPayRef}
+                          proof={foodProof}
+                          setProof={setFoodProof}
+                          prefix="food"
+                        />
+                      </div>
                     )}
                   </section>
                 )}

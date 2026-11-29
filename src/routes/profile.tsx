@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Camera } from "lucide-react";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import { initials, useMyProfile } from "@/lib/avatar";
 import { useNavigate } from "@tanstack/react-router";
 import { AdminShell, useAdminRes, useAdminOrders } from "@/components/admin/AdminShell";
 import { PageHeader, RequireAuth } from "@/components/SiteChrome";
+import { settingsQuery } from "@/lib/queries";
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -63,6 +64,11 @@ function Profile() {
   const { user, isAdmin } = useAuth();
   const qc = useQueryClient();
   const { data: profile } = useMyProfile(user?.id);
+  const {
+    data: refundPolicy,
+    isLoading: refundPolicyLoading,
+    error: refundPolicyError,
+  } = useQuery(settingsQuery);
   
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -314,6 +320,59 @@ function Profile() {
             )}
           </div>
         </div>
+
+        <section className="rounded-2xl border border-border bg-card p-6">
+          <div className="mb-4">
+            <h2 className="font-display text-xl font-bold">SONARA Refund Policy</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Refund eligibility is based on when you request cancellation compared with your
+              scheduled booking start.
+            </p>
+          </div>
+
+          {refundPolicyLoading ? (
+            <p className="text-sm text-muted-foreground">Loading refund policy...</p>
+          ) : refundPolicyError || !refundPolicy ? (
+            <p className="text-sm text-destructive">Unable to load the refund policy.</p>
+          ) : (
+            <div className="space-y-4">
+              <div className="overflow-hidden rounded-lg border border-border">
+                <div className="grid grid-cols-[1fr_auto] gap-3 bg-secondary/60 px-4 py-3 text-sm font-semibold">
+                  <span>Cancellation time</span>
+                  <span>Refund</span>
+                </div>
+                <div className="grid grid-cols-[1fr_auto] gap-3 border-t border-border px-4 py-3 text-sm">
+                  <span>
+                    Within {refundPolicy.refund_threshold_hours} hours before the scheduled booking
+                  </span>
+                  <span className="font-semibold">
+                    {refundPolicy.refund_within_threshold_percent}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-[1fr_auto] gap-3 border-t border-border px-4 py-3 text-sm">
+                  <span>
+                    More than {refundPolicy.refund_threshold_hours} hours before the scheduled
+                    booking
+                  </span>
+                  <span className="font-semibold">
+                    {refundPolicy.refund_after_threshold_percent}%
+                  </span>
+                </div>
+              </div>
+
+              {refundPolicy.refund_disclaimers.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold">Please note</h3>
+                  <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-muted-foreground">
+                    {refundPolicy.refund_disclaimers.map((sentence, index) => (
+                      <li key={`${index}-${sentence}`}>{sentence}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

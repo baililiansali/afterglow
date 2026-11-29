@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,6 +23,12 @@ export function SettingsAdmin() {
   const queryClient = useQueryClient();
 
   const [saving, setSaving] = useState(false);
+  const [disclaimerSentences, setDisclaimerSentences] = useState<string[]>([]);
+  const [newDisclaimer, setNewDisclaimer] = useState("");
+
+  useEffect(() => {
+    if (s) setDisclaimerSentences(s.refund_disclaimers);
+  }, [s]);
 
   const businessFields: BusinessField[] = [
     { key: "business_name", label: "Business Name", type: "text" },
@@ -52,6 +59,9 @@ export function SettingsAdmin() {
 
     const minDuration = Number(form.get("min_duration_hours"));
     const maxDuration = Number(form.get("max_duration_hours"));
+    const refundThresholdHours = Number(form.get("refund_threshold_hours"));
+    const refundWithinPercent = Number(form.get("refund_within_threshold_percent"));
+    const refundAfterPercent = Number(form.get("refund_after_threshold_percent"));
 
     if (
       !Number.isFinite(minDuration) ||
@@ -66,10 +76,29 @@ export function SettingsAdmin() {
       return;
     }
 
+    if (
+      !Number.isInteger(refundThresholdHours) ||
+      refundThresholdHours < 1 ||
+      !Number.isInteger(refundWithinPercent) ||
+      refundWithinPercent < 0 ||
+      refundWithinPercent > 100 ||
+      !Number.isInteger(refundAfterPercent) ||
+      refundAfterPercent < 0 ||
+      refundAfterPercent > 100
+    ) {
+      toast.error("Enter a positive whole-hour threshold and refund percentages from 0 to 100.");
+      return;
+    }
+
+    if (disclaimerSentences.some((sentence) => !sentence.trim())) {
+      toast.error("Remove or complete each refund disclaimer before saving.");
+      return;
+    }
+
     setSaving(true);
 
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("business_settings")
         .update({
           business_name: String(form.get("business_name") ?? ""),
@@ -84,11 +113,17 @@ export function SettingsAdmin() {
           ewallet_account_name: String(form.get("ewallet_account_name") ?? ""),
           ewallet_account_number: String(form.get("ewallet_account_number") ?? ""),
           ewallet_instructions: String(form.get("ewallet_instructions") ?? ""),
+          refund_threshold_hours: refundThresholdHours,
+          refund_within_threshold_percent: refundWithinPercent,
+          refund_after_threshold_percent: refundAfterPercent,
+          refund_disclaimers: disclaimerSentences.map((sentence) => sentence.trim()),
           updated_at: new Date().toISOString(),
         })
-        .eq("id", 1);
+        .eq("id", 1)
+        .select("id");
 
       if (error) throw error;
+      if (!data?.length) throw new Error("Settings could not be saved.");
 
       toast.success("Settings saved successfully.");
 
@@ -145,7 +180,7 @@ export function SettingsAdmin() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your business information, operating hours, and payment details.
+          Manage your business information, operating hours, payment details, and refund policy.
         </p>
       </div>
 
@@ -178,6 +213,119 @@ export function SettingsAdmin() {
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 scheme-dark">
                 {renderFields(operatingFields)}
+              </div>
+            </section>
+
+            <section className="rounded-xl border bg-card p-5">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold">Refund Policy</h2>
+                <p className="text-sm text-muted-foreground">
+                  Set the cancellation threshold, refund percentages, and customer disclaimers.
+                </p>
+              </div>
+
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="refund_threshold_hours">Cancellation threshold (hours)</Label>
+                  <Input
+                    id="refund_threshold_hours"
+                    name="refund_threshold_hours"
+                    type="number"
+                    min={1}
+                    step={1}
+                    required
+                    defaultValue={s.refund_threshold_hours}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="refund_within_threshold_percent">
+                    Refund within threshold (%)
+                  </Label>
+                  <Input
+                    id="refund_within_threshold_percent"
+                    name="refund_within_threshold_percent"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    required
+                    defaultValue={s.refund_within_threshold_percent}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="refund_after_threshold_percent">
+                    Refund more than threshold before booking (%)
+                  </Label>
+                  <Input
+                    id="refund_after_threshold_percent"
+                    name="refund_after_threshold_percent"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    required
+                    defaultValue={s.refund_after_threshold_percent}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="new-refund-disclaimer">Add disclaimer sentence</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="new-refund-disclaimer"
+                      value={newDisclaimer}
+                      onChange={(event) => setNewDisclaimer(event.target.value)}
+                      placeholder="Enter a customer-facing disclaimer"
+                      maxLength={500}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      aria-label="Add refund disclaimer"
+                      onClick={() => {
+                        const sentence = newDisclaimer.trim();
+                        if (!sentence) return;
+                        setDisclaimerSentences((current) => [...current, sentence]);
+                        setNewDisclaimer("");
+                      }}
+                    >
+                      <Plus className="h-4 w-4" />
+                      Add
+                    </Button>
+                  </div>
+                </div>
+
+                {disclaimerSentences.map((sentence, index) => (
+                  <div key={index} className="flex gap-2">
+                    <Input
+                      aria-label={`Refund disclaimer ${index + 1}`}
+                      value={sentence}
+                      maxLength={500}
+                      onChange={(event) =>
+                        setDisclaimerSentences((current) =>
+                          current.map((item, itemIndex) =>
+                            itemIndex === index ? event.target.value : item,
+                          ),
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Remove refund disclaimer ${index + 1}`}
+                      onClick={() =>
+                        setDisclaimerSentences((current) =>
+                          current.filter((_, itemIndex) => itemIndex !== index),
+                        )
+                      }
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ))}
               </div>
             </section>
           </div>

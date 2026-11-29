@@ -141,7 +141,12 @@ function MyBookings() {
   });
 
   const cancel = async (id: string) => {
-    if (!confirm("Are you sure you want to cancel this booking?")) return;
+    if (
+      !confirm(
+        "Are you sure you want to cancel this booking? Any eligible refund will be calculated using the refund policy and remain pending until an administrator confirms it was returned.",
+      )
+    )
+      return;
 
     const { error } = await supabase.rpc("cancel_my_reservation", {
       _reservation_id: id,
@@ -149,7 +154,7 @@ function MyBookings() {
 
     if (error) return void toast.error(errMsg(error));
 
-    toast.success("Booking cancelled.");
+    toast.success("Booking cancelled. Any eligible refund is recorded for administrator review.");
     qc.invalidateQueries({ queryKey: ["my-bookings"] });
   };
 
@@ -1121,7 +1126,12 @@ function PaymentProofForm({
   const [reference, setReference] = useState("");
   const [proofFile, setProofFile] = useState<File | null>(null);
 
-  const proofQueryKey = ["payment-proofs", targetType, targetId];
+  const proofQueryKey = [
+    "payment-proofs",
+    targetType,
+    targetId,
+    targetType === "food_order" ? roomPaymentStatus : null,
+  ] as const;
 
   const { data: settings, isLoading: settingsLoading } = useQuery({
     queryKey: ["public-payment-settings"],
@@ -1141,9 +1151,12 @@ function PaymentProofForm({
     },
   });
 
-  const { data: proofs, isLoading: proofsLoading } = useQuery({
+  const {
+    data: proofs,
+    isLoading: proofsLoading,
+    error: proofsError,
+  } = useQuery({
     queryKey: proofQueryKey,
-    enabled: targetType !== "food_order" || roomPaymentStatus === "paid",
     queryFn: async () => {
       const query =
         targetType === "reservation"
@@ -1159,8 +1172,7 @@ function PaymentProofForm({
   });
 
   const hasPendingProof = (proofs ?? []).some((proof) => proof.status === "pending");
-  const foodPaymentBlocked =
-    targetType === "food_order" && roomPaymentStatus !== "paid";
+  const foodPaymentBlocked = targetType === "food_order" && roomPaymentStatus !== "paid";
 
   const submitPaymentProof = async () => {
     if (foodPaymentBlocked) {
@@ -1257,10 +1269,10 @@ function PaymentProofForm({
     );
   }
 
-  if (foodPaymentBlocked) {
+  if (proofsError) {
     return (
-      <div className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-center text-sm text-amber-700 dark:text-amber-300">
-        Room payment must be verified before paying for food.
+      <div className="rounded-md border border-destructive/20 bg-destructive/5 px-3 py-2 text-center text-sm text-destructive">
+        Unable to check payment proof status. Refresh this page before paying again.
       </div>
     );
   }
@@ -1278,7 +1290,15 @@ function PaymentProofForm({
     return (
       <div className="flex items-center justify-center gap-2 rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-sm font-medium text-amber-600 dark:text-amber-400">
         <Clock className="h-4 w-4" />
-        Awaiting Verification
+        {foodPaymentBlocked ? "Awaiting Room Payment Verification" : "Awaiting Verification"}
+      </div>
+    );
+  }
+
+  if (foodPaymentBlocked) {
+    return (
+      <div className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-center text-sm text-amber-700 dark:text-amber-300">
+        Room payment must be verified before paying for food.
       </div>
     );
   }

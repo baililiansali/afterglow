@@ -21,6 +21,7 @@ import { Route as PoliciesRouteImport } from './routes/policies'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as StaffRouteImport } from './routes/staff'
+import { Route as StaffSalaryRouteImport } from './routes/staff-salary'
 import { Route as RoomsIndexRouteImport } from './routes/rooms.index'
 import { Route as RoomsRoomIdRouteImport } from './routes/rooms.$roomId'
 
@@ -84,6 +85,11 @@ const StaffRoute = StaffRouteImport.update({
   path: '/staff',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StaffSalaryRoute = StaffSalaryRouteImport.update({
+  id: '/staff-salary',
+  path: '/staff-salary',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RoomsIndexRoute = RoomsIndexRouteImport.update({
   id: '/rooms/',
   path: '/rooms/',
@@ -108,6 +114,7 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
   '/staff': typeof StaffRoute
+  '/staff-salary': typeof StaffSalaryRoute
   '/rooms/$roomId': typeof RoomsRoomIdRoute
   '/rooms/': typeof RoomsIndexRoute
 }
@@ -124,6 +131,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
   '/staff': typeof StaffRoute
+  '/staff-salary': typeof StaffSalaryRoute
   '/rooms/$roomId': typeof RoomsRoomIdRoute
   '/rooms': typeof RoomsIndexRoute
 }
@@ -141,6 +149,7 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/reset-password': typeof ResetPasswordRoute
   '/staff': typeof StaffRoute
+  '/staff-salary': typeof StaffSalaryRoute
   '/rooms/$roomId': typeof RoomsRoomIdRoute
   '/rooms/': typeof RoomsIndexRoute
 }
@@ -159,6 +168,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/reset-password'
     | '/staff'
+    | '/staff-salary'
     | '/rooms/$roomId'
     | '/rooms/'
   fileRoutesByTo: FileRoutesByTo
@@ -175,6 +185,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/reset-password'
     | '/staff'
+    | '/staff-salary'
     | '/rooms/$roomId'
     | '/rooms'
   id:
@@ -191,6 +202,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/reset-password'
     | '/staff'
+    | '/staff-salary'
     | '/rooms/$roomId'
     | '/rooms/'
   fileRoutesById: FileRoutesById
@@ -208,6 +220,7 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   StaffRoute: typeof StaffRoute
+  StaffSalaryRoute: typeof StaffSalaryRoute
   RoomsRoomIdRoute: typeof RoomsRoomIdRoute
   RoomsIndexRoute: typeof RoomsIndexRoute
 }
@@ -298,6 +311,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StaffRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/staff-salary': {
+      id: '/staff-salary'
+      path: '/staff-salary'
+      fullPath: '/staff-salary'
+      preLoaderRoute: typeof StaffSalaryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/rooms/': {
       id: '/rooms/'
       path: '/rooms'
@@ -328,6 +348,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   StaffRoute: StaffRoute,
+  StaffSalaryRoute: StaffSalaryRoute,
   RoomsRoomIdRoute: RoomsRoomIdRoute,
   RoomsIndexRoute: RoomsIndexRoute,
 }

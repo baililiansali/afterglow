@@ -11,8 +11,12 @@ import {
   LayoutDashboard,
   LogOut,
   Mic2,
+  Moon,
+  Sun,
+  WalletCards,
 } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -56,12 +60,7 @@ import { initials, useMyProfile } from "@/lib/avatar";
 import { supabase } from "@/integrations/supabase/client";
 
 export type StaffSection =
-  | "dashboard"
-  | "reservations"
-  | "schedule"
-  | "sessions"
-  | "orders"
-  | "transactions";
+  "dashboard" | "reservations" | "schedule" | "sessions" | "orders" | "transactions" | "salary";
 
 type Item = {
   key: StaffSection;
@@ -132,7 +131,10 @@ export const STAFF_SECTION_TITLES: Record<StaffSection, string> = {
   sessions: "Room Sessions",
   orders: "Food Orders",
   transactions: "Transactions",
+  salary: "My Salary",
 };
+
+const STAFF_THEME_STORAGE_KEY = "sonara-staff-theme";
 
 type StaffShellProps = {
   section: StaffSection;
@@ -142,6 +144,27 @@ type StaffShellProps = {
 };
 
 export function StaffShell({ section, onSectionChange, children, title }: StaffShellProps) {
+  const [isLightTheme, setIsLightTheme] = useState(true);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const savedTheme = window.localStorage.getItem(STAFF_THEME_STORAGE_KEY);
+    const useLightTheme = savedTheme !== "dark";
+    setIsLightTheme(useLightTheme);
+    root.classList.toggle("portal-light-theme", useLightTheme);
+
+    return () => {
+      root.classList.remove("portal-light-theme");
+    };
+  }, []);
+
+  function toggleTheme() {
+    const nextIsLightTheme = !isLightTheme;
+    setIsLightTheme(nextIsLightTheme);
+    document.documentElement.classList.toggle("portal-light-theme", nextIsLightTheme);
+    window.localStorage.setItem(STAFF_THEME_STORAGE_KEY, nextIsLightTheme ? "light" : "dark");
+  }
+
   return (
     <SidebarProvider>
       <div className="flex min-h-screen w-full">
@@ -200,7 +223,7 @@ export function StaffShell({ section, onSectionChange, children, title }: StaffS
               {title ?? STAFF_SECTION_TITLES[section]}
             </h1>
 
-            <StaffHeaderTools />
+            <StaffHeaderTools isLightTheme={isLightTheme} onToggleTheme={toggleTheme} />
           </header>
 
           <main className="flex-1 px-4 py-6 md:px-8">{children}</main>
@@ -307,6 +330,11 @@ function StaffProfile() {
           My Account
         </DropdownMenuItem>
 
+        <DropdownMenuItem onSelect={() => navigate({ to: "/staff-salary" })}>
+          {/* <WalletCards className="mr-2 h-4 w-4" /> */}
+          My Salary
+        </DropdownMenuItem>
+
         <DropdownMenuSeparator />
 
         <DropdownMenuItem onSelect={signOut}>
@@ -318,11 +346,26 @@ function StaffProfile() {
   );
 }
 
-export function StaffHeaderTools() {
+export function StaffHeaderTools({
+  isLightTheme,
+  onToggleTheme,
+}: {
+  isLightTheme: boolean;
+  onToggleTheme: () => void;
+}) {
   const { user } = useAuth();
 
   return (
     <div className="ml-auto flex items-center gap-2">
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={onToggleTheme}
+        aria-label={`Switch to ${isLightTheme ? "dark" : "light"} mode`}
+        title={`Switch to ${isLightTheme ? "dark" : "light"} mode`}
+      >
+        {isLightTheme ? <Moon /> : <Sun />}
+      </Button>
       {user && <NotificationBell userId={user.id} />}
       <StaffProfile />
     </div>

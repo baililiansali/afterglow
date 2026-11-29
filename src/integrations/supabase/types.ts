@@ -24,6 +24,10 @@ export type Database = {
           max_duration_hours: number;
           min_duration_hours: number;
           opening_time: string;
+          refund_after_threshold_percent: number;
+          refund_disclaimers: string[];
+          refund_threshold_hours: number;
+          refund_within_threshold_percent: number;
           updated_at: string;
         };
         Insert: {
@@ -41,6 +45,10 @@ export type Database = {
           max_duration_hours?: number;
           min_duration_hours?: number;
           opening_time?: string;
+          refund_after_threshold_percent?: number;
+          refund_disclaimers?: string[];
+          refund_threshold_hours?: number;
+          refund_within_threshold_percent?: number;
           updated_at?: string;
         };
         Update: {
@@ -58,6 +66,10 @@ export type Database = {
           max_duration_hours?: number;
           min_duration_hours?: number;
           opening_time?: string;
+          refund_after_threshold_percent?: number;
+          refund_disclaimers?: string[];
+          refund_threshold_hours?: number;
+          refund_within_threshold_percent?: number;
           updated_at?: string;
         };
         Relationships: [];
@@ -415,6 +427,51 @@ export type Database = {
             referencedColumns: ["id"];
           },
         ];
+      };
+      refund_records: {
+        Row: {
+          id: string;
+          reservation_id: string;
+          user_id: string;
+          reservation_reference: string;
+          original_payment_amount: number;
+          payment_method: string;
+          payment_reference: string | null;
+          refund_percentage: number;
+          refund_amount: number;
+          status: "pending" | "refunded" | "not_required";
+          requested_at: string;
+          processed_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          reservation_id: string;
+          user_id: string;
+          reservation_reference: string;
+          original_payment_amount: number;
+          payment_method: string;
+          payment_reference?: string | null;
+          refund_percentage: number;
+          refund_amount: number;
+          status?: "pending" | "refunded" | "not_required";
+          requested_at?: string;
+          processed_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          reservation_id?: string;
+          user_id?: string;
+          reservation_reference?: string;
+          original_payment_amount?: number;
+          payment_method?: string;
+          payment_reference?: string | null;
+          refund_percentage?: number;
+          refund_amount?: number;
+          status?: "pending" | "refunded" | "not_required";
+          requested_at?: string;
+          processed_at?: string | null;
+        };
+        Relationships: [];
       };
       rooms: {
         Row: {

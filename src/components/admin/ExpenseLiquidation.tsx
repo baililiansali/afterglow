@@ -11,11 +11,12 @@ import {
   ReceiptText,
   Users,
   CalendarDays,
-  Search,
-  ChevronDown,
   Eye,
   X,
   Gift,
+  Tags,
+  Pencil,
+  Check,
 } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
@@ -31,8 +32,13 @@ import {
 } from "@/components/ui/select";
 import { Pagination } from "@/components/Pagination";
 
-type ExpenseCategory = "salary" | "bonus" | "maintenance" | "damage" | "tax" | "other";
 type ViewFilter = "all" | "salary" | "bonus" | "maintenance" | "damage";
+
+type ExpenseCategoryOption = {
+  id: string;
+  name: string;
+  slug: string;
+};
 
 type StaffOption = {
   id: string;
@@ -50,7 +56,7 @@ type MaintenanceRoomOption = {
 
 type ExpenseRow = {
   id: string;
-  category: ExpenseCategory;
+  category: string;
   description: string | null;
   amount: number | string;
   expense_date: string;
@@ -62,12 +68,11 @@ type ExpenseRow = {
   damage_unit_price: number | string | null;
 };
 
+// Salary and bonus are no longer entered here. They are recorded under Staff → Salary & Bonus.
 type ExpenseForm = {
-  category: "salary" | "maintenance" | "damage";
-  staffId: string;
+  category: string;
   description: string;
   amount: string;
-  bonusAmount: string;
   expenseDate: string;
   maintenanceRoomId: string;
   roomName: string;
@@ -76,6 +81,23 @@ type ExpenseForm = {
   unitPrice: string;
 };
 
+const BUILT_IN_CATEGORIES = [
+  { value: "maintenance", label: "Maintenance" },
+  { value: "damage", label: "Damages" },
+];
+
+// Keeps administrators from creating a custom category that collides with a built-in one,
+// including salary and bonus, which are now managed in the Staff tab.
+const RESERVED_CATEGORY_SLUGS = [
+  "salary",
+  "bonus",
+  "maintenance",
+  "damage",
+  "damages",
+  "tax",
+  "other",
+];
+
 const today = () => {
   const date = new Date();
   const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -83,11 +105,9 @@ const today = () => {
 };
 
 const initialForm = (): ExpenseForm => ({
-  category: "salary",
-  staffId: "",
+  category: "maintenance",
   description: "",
   amount: "",
-  bonusAmount: "",
   expenseDate: today(),
   maintenanceRoomId: "",
   roomName: "",
@@ -95,6 +115,10 @@ const initialForm = (): ExpenseForm => ({
   quantity: "1",
   unitPrice: "",
 });
+
+function isBuiltInCategory(category: string) {
+  return BUILT_IN_CATEGORIES.some((item) => item.value === category);
+}
 
 function money(value: number) {
   return new Intl.NumberFormat("en-PH", {
@@ -118,7 +142,15 @@ function formatDate(value: string) {
   });
 }
 
-function getCategoryLabel(category: ExpenseCategory) {
+function makeCategorySlug(name: string) {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function getCategoryLabel(category: string, customCategories: ExpenseCategoryOption[]) {
   switch (category) {
     case "salary":
       return "Salary";
@@ -130,13 +162,27 @@ function getCategoryLabel(category: ExpenseCategory) {
       return "Damages";
     case "tax":
       return "Tax";
-    default:
+    case "other":
       return "Other";
+    default:
+      return (
+        customCategories.find((item) => item.slug === category)?.name ||
+        category
+          .split("_")
+          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+          .join(" ")
+      );
   }
 }
 
-function CategoryBadge({ category }: { category: ExpenseCategory }) {
-  const styles: Record<ExpenseCategory, string> = {
+function CategoryBadge({
+  category,
+  customCategories,
+}: {
+  category: string;
+  customCategories: ExpenseCategoryOption[];
+}) {
+  const styles: Record<string, string> = {
     salary: "bg-primary/15 text-primary",
     bonus: "bg-chart-4/15 text-chart-4",
     maintenance: "bg-accent/15 text-accent",
@@ -147,9 +193,11 @@ function CategoryBadge({ category }: { category: ExpenseCategory }) {
 
   return (
     <span
-      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${styles[category]}`}
+      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
+        styles[category] || "bg-secondary text-muted-foreground"
+      }`}
     >
-      {getCategoryLabel(category)}
+      {getCategoryLabel(category, customCategories)}
     </span>
   );
 }
@@ -206,14 +254,17 @@ export function ExpenseLiquidation() {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(5);
 
-  const [staffSearch, setStaffSearch] = useState("");
-  const [staffDropdownOpen, setStaffDropdownOpen] = useState(false);
+  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [savingCategory, setSavingCategory] = useState(false);
 
-  const {
-    data: staff = [],
-    isLoading: staffLoading,
-    isError: staffError,
-  } = useQuery({
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editingCategoryName, setEditingCategoryName] = useState("");
+  const [updatingCategoryId, setUpdatingCategoryId] = useState<string | null>(null);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
+
+  // Staff are still loaded so salary and bonus rows in Expense History can show staff names.
+  const { data: staff = [], isLoading: staffLoading } = useQuery({
     queryKey: ["expense-liquidation-staff"],
     queryFn: async (): Promise<StaffOption[]> => {
       const { data: roleRows, error: roleError } = await supabase
@@ -260,6 +311,24 @@ export function ExpenseLiquidation() {
   });
 
   const {
+    data: customCategories = [],
+    isLoading: categoriesLoading,
+    isError: categoriesError,
+  } = useQuery({
+    queryKey: ["expense-categories"],
+    queryFn: async (): Promise<ExpenseCategoryOption[]> => {
+      const { data, error } = await supabase
+        .from("expense_categories")
+        .select("id, name, slug")
+        .order("name", { ascending: true });
+
+      if (error) throw error;
+
+      return (data ?? []) as ExpenseCategoryOption[];
+    },
+  });
+
+  const {
     data: expenses = [],
     isLoading: expensesLoading,
     isError: expensesError,
@@ -281,30 +350,17 @@ export function ExpenseLiquidation() {
     },
   });
 
-  const staffNames = useMemo(() => {
-    return new Map(
-      staff.map((person) => [person.id, person.full_name || person.email || "Unnamed Staff"]),
-    );
-  }, [staff]);
-
-  const selectedStaff = staff.find((person) => person.id === form.staffId);
+  const staffNames = useMemo(
+    () =>
+      new Map(
+        staff.map((person) => [person.id, person.full_name || person.email || "Unnamed Staff"]),
+      ),
+    [staff],
+  );
 
   const selectedMaintenanceRoom = maintenanceRooms.find(
     (room) => room.id === form.maintenanceRoomId,
   );
-
-  const filteredStaff = useMemo(() => {
-    const search = staffSearch.trim().toLowerCase();
-
-    if (!search) return staff;
-
-    return staff.filter((person) => {
-      const name = (person.full_name || "").toLowerCase();
-      const email = (person.email || "").toLowerCase();
-
-      return name.includes(search) || email.includes(search);
-    });
-  }, [staff, staffSearch]);
 
   const salaryExpenses = expenses.filter((item) => item.category === "salary");
   const bonusExpenses = expenses.filter((item) => item.category === "bonus");
@@ -313,12 +369,13 @@ export function ExpenseLiquidation() {
 
   const salaryTotal = salaryExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
   const bonusTotal = bonusExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
-
   const maintenanceTotal = maintenanceExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
   const damageTotal = damageExpenses.reduce((sum, item) => sum + Number(item.amount), 0);
 
   const totalMaintenance = maintenanceTotal + damageTotal;
-  const totalExpenses = salaryTotal + bonusTotal + totalMaintenance;
+
+  // Includes every expense category, including salary, bonus, and administrator-created categories.
+  const totalExpenses = expenses.reduce((sum, item) => sum + Number(item.amount), 0);
 
   const filteredExpenses = useMemo(() => {
     return expenses.filter((item) => {
@@ -349,6 +406,228 @@ export function ExpenseLiquidation() {
     setForm((current) => ({ ...current, [key]: value }));
   }
 
+  function isReservedCategory(name: string) {
+    return RESERVED_CATEGORY_SLUGS.includes(makeCategorySlug(name));
+  }
+
+  async function refreshCategories() {
+    await queryClient.invalidateQueries({
+      queryKey: ["expense-categories"],
+    });
+  }
+
+  async function handleAddCategory(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const name = newCategoryName.trim();
+
+    if (!name) {
+      toast.error("Please enter a category name.");
+      return;
+    }
+
+    if (name.length > 40) {
+      toast.error("Category name must be 40 characters or fewer.");
+      return;
+    }
+
+    const slug = makeCategorySlug(name);
+
+    if (!slug) {
+      toast.error("Please enter a category name containing letters or numbers.");
+      return;
+    }
+
+    if (isReservedCategory(name)) {
+      toast.error("That category name is already reserved.");
+      return;
+    }
+
+    const duplicateName = customCategories.some(
+      (category) => category.name.toLowerCase() === name.toLowerCase(),
+    );
+
+    const duplicateSlug = customCategories.some((category) => category.slug === slug);
+
+    // Prevent reusing a deleted category's slug if old expense records still use it.
+    const usedByExpenseHistory = expenses.some((expense) => expense.category === slug);
+
+    if (duplicateName || duplicateSlug || usedByExpenseHistory) {
+      toast.error("This category already exists or is still used by expense history.");
+      return;
+    }
+
+    setSavingCategory(true);
+
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError) throw authError;
+
+      const { error } = await supabase.from("expense_categories").insert({
+        name,
+        slug,
+        created_by: user?.id ?? null,
+      });
+
+      if (error) throw error;
+
+      toast.success("Expense category added.");
+
+      setNewCategoryName("");
+      await refreshCategories();
+    } catch (error: unknown) {
+      console.error("Add expense category error:", error);
+
+      const message =
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : "Unable to add expense category.";
+
+      if (message.toLowerCase().includes("duplicate")) {
+        toast.error("This expense category already exists.");
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      setSavingCategory(false);
+    }
+  }
+
+  function startEditingCategory(category: ExpenseCategoryOption) {
+    setEditingCategoryId(category.id);
+    setEditingCategoryName(category.name);
+  }
+
+  function cancelEditingCategory() {
+    setEditingCategoryId(null);
+    setEditingCategoryName("");
+  }
+
+  async function handleUpdateCategory(
+    event: React.FormEvent<HTMLFormElement>,
+    category: ExpenseCategoryOption,
+  ) {
+    event.preventDefault();
+
+    const name = editingCategoryName.trim();
+
+    if (!name) {
+      toast.error("Please enter a category name.");
+      return;
+    }
+
+    if (name.length > 40) {
+      toast.error("Category name must be 40 characters or fewer.");
+      return;
+    }
+
+    if (isReservedCategory(name)) {
+      toast.error("That category name is reserved for a built-in category.");
+      return;
+    }
+
+    const duplicateName = customCategories.some(
+      (item) => item.id !== category.id && item.name.toLowerCase() === name.toLowerCase(),
+    );
+
+    if (duplicateName) {
+      toast.error("Another category already uses that name.");
+      return;
+    }
+
+    setUpdatingCategoryId(category.id);
+
+    try {
+      const { error } = await supabase
+        .from("expense_categories")
+        .update({ name })
+        .eq("id", category.id);
+
+      if (error) throw error;
+
+      toast.success("Expense category updated.");
+
+      cancelEditingCategory();
+      await refreshCategories();
+    } catch (error: unknown) {
+      console.error("Update expense category error:", error);
+
+      const message =
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : "Unable to update expense category.";
+
+      if (message.toLowerCase().includes("duplicate")) {
+        toast.error("Another category already uses that name.");
+      } else {
+        toast.error(message);
+      }
+    } finally {
+      setUpdatingCategoryId(null);
+    }
+  }
+
+  async function handleDeleteCategory(category: ExpenseCategoryOption) {
+    const linkedExpenses = expenses.filter((expense) => expense.category === category.slug).length;
+
+    const confirmationMessage =
+      linkedExpenses > 0
+        ? `Delete the "${category.name}" category?\n\n${linkedExpenses} existing expense ${
+            linkedExpenses === 1 ? "record will" : "records will"
+          } remain in Expense History. Only the category option will be deleted.`
+        : `Delete the "${category.name}" category?`;
+
+    if (!window.confirm(confirmationMessage)) return;
+
+    setDeletingCategoryId(category.id);
+
+    try {
+      const { error } = await supabase.from("expense_categories").delete().eq("id", category.id);
+
+      if (error) throw error;
+
+      toast.success(
+        linkedExpenses > 0
+          ? "Category deleted. Existing expense records were retained."
+          : "Expense category deleted.",
+      );
+
+      if (editingCategoryId === category.id) {
+        cancelEditingCategory();
+      }
+
+      // Existing expense rows are intentionally not deleted.
+      await refreshCategories();
+      await queryClient.invalidateQueries({
+        queryKey: ["business-expenses"],
+      });
+    } catch (error: unknown) {
+      console.error("Delete expense category error:", error);
+
+      const message =
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : "Unable to delete expense category.";
+
+      toast.error(message);
+    } finally {
+      setDeletingCategoryId(null);
+    }
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -360,33 +639,10 @@ export function ExpenseLiquidation() {
     }
 
     let amount = 0;
-    let bonusAmount = 0;
-    let staffId: string | null = null;
     let damageRoomName: string | null = null;
     let damageItem: string | null = null;
     let damageQuantity: number | null = null;
     let damageUnitPrice: number | null = null;
-
-    if (form.category === "salary") {
-      if (!form.staffId) {
-        toast.error("Please select a staff member.");
-        return;
-      }
-
-      amount = Number(form.amount);
-      staffId = form.staffId;
-      bonusAmount = form.bonusAmount.trim() ? Number(form.bonusAmount) : 0;
-
-      if (!Number.isFinite(amount) || amount <= 0) {
-        toast.error("Enter a valid salary amount.");
-        return;
-      }
-
-      if (!Number.isFinite(bonusAmount) || bonusAmount < 0) {
-        toast.error("Enter a valid bonus amount.");
-        return;
-      }
-    }
 
     if (form.category === "maintenance") {
       amount = Number(form.amount);
@@ -408,9 +664,7 @@ export function ExpenseLiquidation() {
         toast.error("Please enter a maintenance description.");
         return;
       }
-    }
-
-    if (form.category === "damage") {
+    } else if (form.category === "damage") {
       damageRoomName = form.roomName.trim();
       damageItem = form.damageItem.trim();
       damageQuantity = Number(form.quantity);
@@ -425,11 +679,28 @@ export function ExpenseLiquidation() {
       if (
         !Number.isFinite(damageQuantity) ||
         damageQuantity <= 0 ||
+        !Number.isInteger(damageQuantity) ||
         !Number.isFinite(damageUnitPrice) ||
-        damageUnitPrice <= 0 ||
-        !Number.isInteger(damageQuantity)
+        damageUnitPrice <= 0
       ) {
         toast.error("Enter a valid whole-number quantity and unit price.");
+        return;
+      }
+    } else {
+      if (!customCategories.some((item) => item.slug === form.category)) {
+        toast.error("Please select a valid expense category.");
+        return;
+      }
+
+      amount = Number(form.amount);
+
+      if (!description) {
+        toast.error("Please enter an expense description.");
+        return;
+      }
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        toast.error("Enter a valid expense amount.");
         return;
       }
     }
@@ -446,73 +717,30 @@ export function ExpenseLiquidation() {
 
       const expenseDescription =
         description ||
-        (form.category === "salary"
-          ? "Salary payment"
-          : form.category === "damage"
-            ? `Damage record: ${damageItem}`
-            : "Maintenance expense");
+        (form.category === "damage" ? `Damage record: ${damageItem}` : "Maintenance expense");
 
-      const basePayload = {
+      const { error } = await supabase.from("business_expenses").insert({
+        category: form.category,
         description: expenseDescription,
+        amount,
         expense_date: form.expenseDate,
         created_by: user?.id ?? null,
-        staff_id: staffId,
+        staff_id: null,
         damage_room_name: damageRoomName,
         damage_item: damageItem,
         damage_quantity: damageQuantity,
         damage_unit_price: damageUnitPrice,
-      };
-
-      const recordsToInsert =
-        form.category === "salary"
-          ? [
-              {
-                ...basePayload,
-                category: "salary",
-                amount,
-              },
-              ...(bonusAmount > 0
-                ? [
-                    {
-                      ...basePayload,
-                      category: "bonus",
-                      description: description || "Bonus payment",
-                      amount: bonusAmount,
-                    },
-                  ]
-                : []),
-            ]
-          : [
-              {
-                ...basePayload,
-                category: form.category,
-                amount,
-              },
-            ];
-
-      const { error } = await supabase.from("business_expenses").insert(recordsToInsert);
+      });
 
       if (error) throw error;
 
-      toast.success(
-        form.category === "salary"
-          ? bonusAmount > 0
-            ? "Salary and bonus records added."
-            : "Salary record added."
-          : "Expense record added.",
-      );
+      toast.success("Expense record added.");
 
       setForm(initialForm());
-      setStaffSearch("");
-      setStaffDropdownOpen(false);
       setHistoryPage(1);
 
       await queryClient.invalidateQueries({
         queryKey: ["business-expenses"],
-      });
-
-      await queryClient.invalidateQueries({
-        queryKey: ["admin-staff-salary-records"],
       });
     } catch (error: unknown) {
       console.error("Expense save error:", error);
@@ -533,7 +761,10 @@ export function ExpenseLiquidation() {
 
   async function handleDelete(expense: ExpenseRow) {
     const confirmed = window.confirm(
-      `Delete this ${getCategoryLabel(expense.category).toLowerCase()} expense record?`,
+      `Delete this ${getCategoryLabel(
+        expense.category,
+        customCategories,
+      ).toLowerCase()} expense record?`,
     );
 
     if (!confirmed) return;
@@ -555,6 +786,7 @@ export function ExpenseLiquidation() {
         queryKey: ["business-expenses"],
       });
 
+      // Keeps the Staff → Salary & Bonus tab in sync when a payroll row is deleted here.
       await queryClient.invalidateQueries({
         queryKey: ["admin-staff-salary-records"],
       });
@@ -574,7 +806,8 @@ export function ExpenseLiquidation() {
       <div>
         <h2 className="font-display text-xl font-bold">Expense Liquidation</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Record and monitor staff salaries, bonuses, maintenance costs, and room damages.
+          Record and monitor maintenance costs, room damages, and other business expenses. Salaries
+          and bonuses are recorded under Staff.
         </p>
       </div>
 
@@ -603,29 +836,43 @@ export function ExpenseLiquidation() {
         <SummaryCard
           label="Total Expenses"
           amount={totalExpenses}
-          count={
-            salaryExpenses.length +
-            bonusExpenses.length +
-            maintenanceExpenses.length +
-            damageExpenses.length
-          }
+          count={expenses.length}
           icon={<Wallet className="h-5 w-5" />}
         />
       </div>
 
       <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
-        <div className="mb-5 flex items-center gap-2">
-          <div className="rounded-lg bg-primary/10 p-2 text-primary">
-            <Plus className="h-5 w-5" />
+        <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <div className="rounded-lg bg-primary/10 p-2 text-primary">
+              <Plus className="h-5 w-5" />
+            </div>
+
+            <div>
+              <h3 className="font-semibold">Add Expense Record</h3>
+              <p className="text-xs text-muted-foreground">
+                Choose an expense type and enter its details.
+              </p>
+            </div>
           </div>
 
-          <div>
-            <h3 className="font-semibold">Add Expense Record</h3>
-            <p className="text-xs text-muted-foreground">
-              Choose an expense type and enter its details.
-            </p>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setCategoryDialogOpen(true)}
+            className="w-full sm:w-auto"
+          >
+            <Tags className="mr-2 h-4 w-4" />
+            Manage Categories
+          </Button>
         </div>
+
+        {categoriesError && (
+          <p className="mb-4 text-sm text-destructive">
+            Unable to load custom expense categories. Please refresh the page.
+          </p>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -635,7 +882,7 @@ export function ExpenseLiquidation() {
               <Select
                 value={form.category}
                 onValueChange={(value) => {
-                  updateForm("category", value as ExpenseForm["category"]);
+                  updateForm("category", value);
                 }}
               >
                 <SelectTrigger id="expense-category" className="h-10 w-full">
@@ -643,23 +890,43 @@ export function ExpenseLiquidation() {
                 </SelectTrigger>
 
                 <SelectContent position="popper" className="max-h-60">
-                  <SelectItem value="salary" className="cursor-pointer">
-                    Salary
-                  </SelectItem>
-                  <SelectItem value="maintenance" className="cursor-pointer">
-                    Maintenance
-                  </SelectItem>
-                  <SelectItem value="damage" className="cursor-pointer">
-                    Damages
-                  </SelectItem>
+                  {BUILT_IN_CATEGORIES.map((category) => (
+                    <SelectItem
+                      key={category.value}
+                      value={category.value}
+                      className="cursor-pointer"
+                    >
+                      {category.label}
+                    </SelectItem>
+                  ))}
+
+                  {customCategories.length > 0 && (
+                    <>
+                      <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+                        Custom Categories
+                      </div>
+
+                      {customCategories.map((category) => (
+                        <SelectItem
+                          key={category.id}
+                          value={category.slug}
+                          className="cursor-pointer"
+                        >
+                          {category.name}
+                        </SelectItem>
+                      ))}
+                    </>
+                  )}
                 </SelectContent>
               </Select>
+
+              {categoriesLoading && (
+                <p className="text-xs text-muted-foreground">Loading expense categories...</p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="expense-date">
-                {form.category === "salary" ? "Payment Date" : "Expense Date"}
-              </Label>
+              <Label htmlFor="expense-date">Expense Date</Label>
 
               <Input
                 id="expense-date"
@@ -672,176 +939,6 @@ export function ExpenseLiquidation() {
             </div>
           </div>
 
-          {form.category === "salary" && (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="salary-staff-search">Staff Member</Label>
-
-                <div
-                  className="relative"
-                  onBlur={(event) => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                      setStaffDropdownOpen(false);
-                    }
-                  }}
-                >
-                  <button
-                    type="button"
-                    disabled={staffLoading || staff.length === 0}
-                    aria-haspopup="listbox"
-                    aria-expanded={staffDropdownOpen}
-                    onClick={() => {
-                      setStaffDropdownOpen((open) => !open);
-                      setStaffSearch("");
-                    }}
-                    className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background transition-colors hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <span
-                      className={
-                        selectedStaff
-                          ? "truncate text-foreground"
-                          : "truncate text-muted-foreground"
-                      }
-                    >
-                      {staffLoading
-                        ? "Loading staff..."
-                        : selectedStaff
-                          ? selectedStaff.full_name || selectedStaff.email || "Unnamed Staff"
-                          : "Select staff member"}
-                    </span>
-
-                    <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                  </button>
-
-                  {staffDropdownOpen && (
-                    <div className="absolute z-50 mt-1 w-full rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
-                      <div className="relative p-1">
-                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-                        <Input
-                          id="salary-staff-search"
-                          autoFocus
-                          value={staffSearch}
-                          onChange={(event) => setStaffSearch(event.target.value)}
-                          placeholder="Search staff name or email..."
-                          className="h-9 pl-9"
-                        />
-                      </div>
-
-                      <div
-                        role="listbox"
-                        aria-label="Staff members"
-                        className="max-h-52 overflow-y-auto py-1"
-                      >
-                        {filteredStaff.length === 0 ? (
-                          <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                            No staff members found.
-                          </p>
-                        ) : (
-                          filteredStaff.map((person) => {
-                            const isSelected = form.staffId === person.id;
-
-                            return (
-                              <button
-                                key={person.id}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                onClick={() => {
-                                  updateForm("staffId", person.id);
-                                  setStaffSearch("");
-                                  setStaffDropdownOpen(false);
-                                }}
-                                className={`flex w-full items-center justify-between rounded-sm px-3 py-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground ${
-                                  isSelected ? "bg-accent/60" : ""
-                                }`}
-                              >
-                                <span className="min-w-0">
-                                  <span className="block truncate font-medium">
-                                    {person.full_name || "Unnamed Staff"}
-                                    {person.is_active === false ? " (Inactive)" : ""}
-                                  </span>
-
-                                  {person.email && (
-                                    <span className="block truncate text-xs text-muted-foreground">
-                                      {person.email}
-                                    </span>
-                                  )}
-                                </span>
-
-                                {isSelected && (
-                                  <span className="ml-2 text-xs font-medium text-primary">
-                                    Selected
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {staffError && (
-                  <p className="text-xs text-destructive">
-                    Unable to load staff accounts. Please refresh and try again.
-                  </p>
-                )}
-
-                {!staffLoading && !staffError && staff.length === 0 && (
-                  <p className="text-xs text-muted-foreground">No staff accounts are available.</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="salary-amount">Salary Amount (₱)</Label>
-
-                  <Input
-                    id="salary-amount"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={form.amount}
-                    onChange={(event) => updateForm("amount", event.target.value)}
-                    placeholder="Enter salary amount"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="salary-bonus">Bonus Amount (₱) — Optional</Label>
-
-                  <Input
-                    id="salary-bonus"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={form.bonusAmount}
-                    onChange={(event) => updateForm("bonusAmount", event.target.value)}
-                    placeholder="Enter bonus amount"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    A separate bonus record will be created when an amount is entered.
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="salary-description">Description / Notes (Optional)</Label>
-
-                <Input
-                  id="salary-description"
-                  value={form.description}
-                  onChange={(event) => updateForm("description", event.target.value)}
-                  placeholder="e.g. November salary"
-                  maxLength={250}
-                />
-              </div>
-            </>
-          )}
-
           {form.category === "maintenance" && (
             <>
               <div className="space-y-2">
@@ -849,9 +946,7 @@ export function ExpenseLiquidation() {
 
                 <Select
                   value={form.maintenanceRoomId}
-                  onValueChange={(value) => {
-                    updateForm("maintenanceRoomId", value);
-                  }}
+                  onValueChange={(value) => updateForm("maintenanceRoomId", value)}
                   disabled={maintenanceRoomsLoading || maintenanceRooms.length === 0}
                 >
                   <SelectTrigger id="maintenance-room" className="h-10 w-full">
@@ -892,7 +987,6 @@ export function ExpenseLiquidation() {
 
               <div className="space-y-2">
                 <Label htmlFor="maintenance-description">Maintenance Description</Label>
-
                 <Input
                   id="maintenance-description"
                   value={form.description}
@@ -905,7 +999,6 @@ export function ExpenseLiquidation() {
 
               <div className="space-y-2">
                 <Label htmlFor="maintenance-amount">Amount (₱)</Label>
-
                 <Input
                   id="maintenance-amount"
                   type="number"
@@ -925,7 +1018,6 @@ export function ExpenseLiquidation() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="damage-room">Room Name</Label>
-
                   <Input
                     id="damage-room"
                     value={form.roomName}
@@ -938,7 +1030,6 @@ export function ExpenseLiquidation() {
 
                 <div className="space-y-2">
                   <Label htmlFor="damage-item">Damaged Item</Label>
-
                   <Input
                     id="damage-item"
                     value={form.damageItem}
@@ -951,7 +1042,6 @@ export function ExpenseLiquidation() {
 
                 <div className="space-y-2">
                   <Label htmlFor="damage-quantity">Quantity</Label>
-
                   <Input
                     id="damage-quantity"
                     type="number"
@@ -965,7 +1055,6 @@ export function ExpenseLiquidation() {
 
                 <div className="space-y-2">
                   <Label htmlFor="damage-unit-price">Unit Price (₱)</Label>
-
                   <Input
                     id="damage-unit-price"
                     type="number"
@@ -981,17 +1070,14 @@ export function ExpenseLiquidation() {
 
               <div className="rounded-lg border border-border bg-secondary/40 p-3">
                 <p className="text-sm text-muted-foreground">Damage Total</p>
-
                 <p className="mt-1 font-display text-xl font-bold tabular-nums">
                   {money(damageTotalForForm)}
                 </p>
-
                 <p className="mt-1 text-xs text-muted-foreground">Quantity × Unit Price</p>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="damage-description">Additional Notes (Optional)</Label>
-
                 <Input
                   id="damage-description"
                   value={form.description}
@@ -1003,14 +1089,44 @@ export function ExpenseLiquidation() {
             </>
           )}
 
+          {!isBuiltInCategory(form.category) && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="custom-expense-description">Expense Description</Label>
+                <Input
+                  id="custom-expense-description"
+                  value={form.description}
+                  onChange={(event) => updateForm("description", event.target.value)}
+                  placeholder="Enter expense details"
+                  maxLength={250}
+                  required
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="custom-expense-amount">Amount (₱)</Label>
+                <Input
+                  id="custom-expense-amount"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.amount}
+                  onChange={(event) => updateForm("amount", event.target.value)}
+                  placeholder="Enter expense amount"
+                  required
+                />
+              </div>
+            </>
+          )}
+
           <div className="flex justify-end border-t border-border pt-4">
             <Button
               type="submit"
               disabled={
                 saving ||
-                (form.category === "salary" && staff.length === 0) ||
                 (form.category === "maintenance" &&
-                  (maintenanceRoomsLoading || maintenanceRooms.length === 0))
+                  (maintenanceRoomsLoading || maintenanceRooms.length === 0)) ||
+                (categoriesLoading && !isBuiltInCategory(form.category))
               }
             >
               {saving ? (
@@ -1069,7 +1185,6 @@ export function ExpenseLiquidation() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="expense-from-date">From Date</Label>
-
               <Input
                 id="expense-from-date"
                 type="date"
@@ -1084,7 +1199,6 @@ export function ExpenseLiquidation() {
 
             <div className="space-y-2">
               <Label htmlFor="expense-to-date">To Date</Label>
-
               <Input
                 id="expense-to-date"
                 type="date"
@@ -1131,9 +1245,7 @@ export function ExpenseLiquidation() {
         ) : filteredExpenses.length === 0 ? (
           <div className="p-10 text-center text-muted-foreground">
             <ReceiptText className="mx-auto mb-3 h-9 w-9 opacity-40" />
-
             <p className="font-medium">No expense records found.</p>
-
             <p className="mt-1 text-xs">
               Try changing the selected filters or add an expense above.
             </p>
@@ -1166,7 +1278,10 @@ export function ExpenseLiquidation() {
                       </td>
 
                       <td className="p-3">
-                        <CategoryBadge category={expense.category} />
+                        <CategoryBadge
+                          category={expense.category}
+                          customCategories={customCategories}
+                        />
                       </td>
 
                       <td className="p-3 text-muted-foreground">
@@ -1234,6 +1349,252 @@ export function ExpenseLiquidation() {
         )}
       </div>
 
+      {categoryDialogOpen && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setCategoryDialogOpen(false);
+              cancelEditingCategory();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manage-categories-title"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-border p-5">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-primary/10 p-2 text-primary">
+                  <Tags className="h-5 w-5" />
+                </div>
+
+                <div>
+                  <h3 id="manage-categories-title" className="font-semibold">
+                    Manage Expense Categories
+                  </h3>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Add, edit, or delete your custom expense categories.
+                  </p>
+                </div>
+              </div>
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Close category manager"
+                onClick={() => {
+                  setCategoryDialogOpen(false);
+                  cancelEditingCategory();
+                }}
+                className="shrink-0 text-muted-foreground"
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-4 p-5">
+              <form onSubmit={handleAddCategory} className="space-y-3">
+                <div className="space-y-2">
+                  <Label htmlFor="new-expense-category">New Category Name</Label>
+                  <Input
+                    id="new-expense-category"
+                    value={newCategoryName}
+                    onChange={(event) => setNewCategoryName(event.target.value)}
+                    placeholder="e.g. Utilities, Internet, Supplies"
+                    maxLength={40}
+                    autoFocus
+                    required
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Built-in categories such as Maintenance and Damages, and the Salary and Bonus
+                    categories managed under Staff, cannot be renamed or deleted here.
+                  </p>
+                </div>
+
+                <Button
+                  type="submit"
+                  disabled={savingCategory || !newCategoryName.trim()}
+                  className="w-full"
+                >
+                  {savingCategory ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="mr-2 h-4 w-4" />
+                  )}
+                  Add Category
+                </Button>
+              </form>
+
+              <div className="border-t border-border pt-4">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold">Existing Custom Categories</h4>
+                  <span className="text-xs text-muted-foreground">
+                    {customCategories.length}{" "}
+                    {customCategories.length === 1 ? "category" : "categories"}
+                  </span>
+                </div>
+
+                {categoriesLoading ? (
+                  <div className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Loading categories...
+                  </div>
+                ) : categoriesError ? (
+                  <p className="py-2 text-sm text-destructive">Unable to load categories.</p>
+                ) : customCategories.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
+                    No custom categories have been added yet.
+                  </p>
+                ) : (
+                  <div className="max-h-64 space-y-2 overflow-y-auto">
+                    {customCategories.map((category) => {
+                      const isEditing = editingCategoryId === category.id;
+                      const isUpdating = updatingCategoryId === category.id;
+                      const isDeleting = deletingCategoryId === category.id;
+
+                      const linkedExpenseCount = expenses.filter(
+                        (expense) => expense.category === category.slug,
+                      ).length;
+
+                      return (
+                        <div
+                          key={category.id}
+                          className="rounded-lg border border-border bg-secondary/30 p-3"
+                        >
+                          {isEditing ? (
+                            <form
+                              onSubmit={(event) => void handleUpdateCategory(event, category)}
+                              className="space-y-2"
+                            >
+                              <Label
+                                htmlFor={`edit-category-${category.id}`}
+                                className="text-xs text-muted-foreground"
+                              >
+                                Edit Category Name
+                              </Label>
+
+                              <Input
+                                id={`edit-category-${category.id}`}
+                                value={editingCategoryName}
+                                onChange={(event) => setEditingCategoryName(event.target.value)}
+                                maxLength={40}
+                                autoFocus
+                                required
+                              />
+
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={cancelEditingCategory}
+                                  disabled={isUpdating}
+                                >
+                                  Cancel
+                                </Button>
+
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  disabled={isUpdating || !editingCategoryName.trim()}
+                                >
+                                  {isUpdating ? (
+                                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="mr-1 h-3.5 w-3.5" />
+                                  )}
+                                  Save
+                                </Button>
+                              </div>
+                            </form>
+                          ) : (
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="break-words text-sm font-medium">{category.name}</p>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  Custom category
+                                  {linkedExpenseCount > 0
+                                    ? ` · ${linkedExpenseCount} ${
+                                        linkedExpenseCount === 1
+                                          ? "expense record"
+                                          : "expense records"
+                                      }`
+                                    : ""}
+                                </p>
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  title="Edit category"
+                                  aria-label={`Edit ${category.name}`}
+                                  onClick={() => startEditingCategory(category)}
+                                  disabled={Boolean(
+                                    editingCategoryId || updatingCategoryId || deletingCategoryId,
+                                  )}
+                                  className="h-8 w-8 text-muted-foreground hover:text-primary"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </Button>
+
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  title="Delete category"
+                                  aria-label={`Delete ${category.name}`}
+                                  onClick={() => void handleDeleteCategory(category)}
+                                  disabled={
+                                    Boolean(
+                                      editingCategoryId || updatingCategoryId || deletingCategoryId,
+                                    ) || isDeleting
+                                  }
+                                  className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                >
+                                  {isDeleting ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-4 w-4" />
+                                  )}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Deleting a category removes it from the Expense Type list. Existing expense
+                  records are retained in Expense History.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-border p-4">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setCategoryDialogOpen(false);
+                  cancelEditingCategory();
+                }}
+              >
+                Close
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {selectedExpense && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
@@ -1279,7 +1640,10 @@ export function ExpenseLiquidation() {
 
             <div className="p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <CategoryBadge category={selectedExpense.category} />
+                <CategoryBadge
+                  category={selectedExpense.category}
+                  customCategories={customCategories}
+                />
                 <span className="text-sm text-muted-foreground">
                   {formatDate(selectedExpense.expense_date)}
                 </span>
@@ -1287,7 +1651,7 @@ export function ExpenseLiquidation() {
 
               <div className="divide-y divide-border">
                 <DetailRow label="Expense Type">
-                  {getCategoryLabel(selectedExpense.category)}
+                  {getCategoryLabel(selectedExpense.category, customCategories)}
                 </DetailRow>
 
                 <DetailRow label="Expense Date">
@@ -1356,12 +1720,11 @@ export function ExpenseLiquidation() {
 
       <div className="flex items-start gap-2 rounded-lg border border-border bg-secondary/30 p-3 text-xs text-muted-foreground">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-
         <p>
-          Bonuses are stored separately from salary and included in Total Expenses. Damages are
-          included in the Maintenance summary. Separate damage records are shown for tracking, but
-          counted only once in Total Expenses. Maintenance expenses are associated with rooms
-          currently marked under maintenance in the Rooms tab.
+          Salaries and bonuses are recorded under Staff → Salary & Bonus. They still appear here in
+          Expense History and are counted in Total Expenses. Damages are included in the Maintenance
+          summary, and maintenance expenses are associated with rooms currently marked under
+          maintenance in the Rooms tab.
         </p>
       </div>
     </div>

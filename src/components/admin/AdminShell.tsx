@@ -16,13 +16,17 @@ import {
   LogOut,
   Mail,
   Mic2,
+  Moon,
   ReceiptText,
   Settings,
+  Sun,
   User,
   UserCog,
   Users,
   UtensilsCrossed,
 } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
 
 import {
   AlertDialog,
@@ -175,6 +179,8 @@ type AdminShellProps = {
   mode?: "admin" | "staff";
 };
 
+const ADMIN_THEME_STORAGE_KEY = "sonara-admin-theme";
+
 export function AdminShell({
   section,
   onSection,
@@ -184,6 +190,26 @@ export function AdminShell({
 }: AdminShellProps) {
   const navigation = mode === "staff" ? STAFF_NAV : ADMIN_NAV;
   const portalLabel = mode === "staff" ? "Staff" : "Admin";
+  const [isLightTheme, setIsLightTheme] = useState(true);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const savedTheme = window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY);
+    const useLightTheme = savedTheme !== "dark";
+    setIsLightTheme(useLightTheme);
+    root.classList.toggle("portal-light-theme", mode === "admin" && useLightTheme);
+
+    return () => {
+      root.classList.remove("portal-light-theme");
+    };
+  }, [mode]);
+
+  function toggleTheme() {
+    const nextIsLightTheme = !isLightTheme;
+    setIsLightTheme(nextIsLightTheme);
+    document.documentElement.classList.toggle("portal-light-theme", nextIsLightTheme);
+    window.localStorage.setItem(ADMIN_THEME_STORAGE_KEY, nextIsLightTheme ? "light" : "dark");
+  }
 
   return (
     <SidebarProvider>
@@ -243,7 +269,11 @@ export function AdminShell({
               {title ?? (section ? SECTION_TITLES[section] : "")}
             </h1>
 
-            <AdminHeaderTools />
+            <AdminHeaderTools
+              isLightTheme={isLightTheme}
+              onToggleTheme={toggleTheme}
+              showThemeToggle={mode === "admin"}
+            />
           </header>
 
           <main className="flex-1 px-4 py-6 md:px-8">{children}</main>
@@ -362,11 +392,30 @@ function AdminProfile() {
   );
 }
 
-export function AdminHeaderTools() {
+export function AdminHeaderTools({
+  isLightTheme,
+  onToggleTheme,
+  showThemeToggle,
+}: {
+  isLightTheme: boolean;
+  onToggleTheme: () => void;
+  showThemeToggle: boolean;
+}) {
   const { user } = useAuth();
 
   return (
     <div className="ml-auto flex items-center gap-2">
+      {showThemeToggle && (
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onToggleTheme}
+          aria-label={`Switch to ${isLightTheme ? "dark" : "light"} mode`}
+          title={`Switch to ${isLightTheme ? "dark" : "light"} mode`}
+        >
+          {isLightTheme ? <Moon /> : <Sun />}
+        </Button>
+      )}
       {user && <NotificationBell userId={user.id} />}
       <AdminProfile />
     </div>

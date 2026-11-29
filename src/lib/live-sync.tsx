@@ -14,6 +14,7 @@ const TABLE_KEYS: Record<string, string[][]> = {
   menu_items: [["menu"]],
   menu_categories: [["menu"]],
   business_settings: [["settings"]],
+  refund_records: [["admin-refunds"]],
 };
 
 export function LiveSync() {

@@ -8,7 +8,7 @@
  * Midnight Violet design system.
  *
  * Deep violet night atmosphere with magenta energy and amber warmth —
- * a private karaoke lounge after dark. All app surfaces are dark.
+ * a private karaoke lounge after dark. Admin pages can switch to light surfaces.
  */
 
 @theme inline {
@@ -104,6 +104,33 @@
 .dark {
   --background: oklch(0.15 0.045 296);
   --foreground: oklch(0.95 0.012 300);
+}
+
+.portal-light-theme {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.2 0.015 296);
+  --card: oklch(0.99 0.003 296);
+  --card-foreground: oklch(0.2 0.015 296);
+  --surface-raised: oklch(0.97 0.006 296);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.015 296);
+  --secondary: oklch(0.95 0.008 296);
+  --secondary-foreground: oklch(0.24 0.015 296);
+  --muted: oklch(0.96 0.006 296);
+  --muted-foreground: oklch(0.46 0.018 296);
+  --border: oklch(0.88 0.012 296);
+  --input: oklch(0.88 0.012 296);
+  --sidebar: oklch(0.99 0.003 296);
+  --sidebar-foreground: oklch(0.2 0.015 296);
+  --sidebar-accent: oklch(0.95 0.008 296);
+  --sidebar-accent-foreground: oklch(0.24 0.015 296);
+  --sidebar-border: oklch(0.88 0.012 296);
+}
+
+.portal-light-theme input,
+.portal-light-theme select,
+.portal-light-theme textarea {
+  color-scheme: light !important;
 }
 
 @layer base {

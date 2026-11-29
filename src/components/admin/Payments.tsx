@@ -135,8 +135,24 @@ export function Payments({
 }: PaymentsProps) {
   const qc = useQueryClient();
   const { data: profiles = {} } = useProfiles();
+  const refundRecordsQuery = useQuery({
+    queryKey: ["admin-refunds"],
+    enabled: mode === "admin",
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("refund_records")
+        .select("*")
+        .order("requested_at", { ascending: false });
+
+      if (error) throw error;
+      return data;
+    },
+  });
 
   const [activeTab, setActiveTab] = useState<PaymentTab>("room");
+  const [activeSectionTab, setActiveSectionTab] = useState<"transactions" | "refunds">(
+    "transactions",
+  );
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   const [status, setStatus] = useState<PaymentStatus>("all");
@@ -163,6 +179,7 @@ export function Payments({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [acceptingPayment, setAcceptingPayment] = useState(false);
+  const [processingRefundId, setProcessingRefundId] = useState<string | null>(null);
 
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
   const [focusedReservationId, setFocusedReservationId] = useState<string | null>(null);
@@ -349,6 +366,40 @@ export function Payments({
     setSearch("");
     setCurrentPage(1);
   }
+
+  const confirmRefundReturned = async (refundId: string) => {
+    const refund = refundRecordsQuery.data?.find((record) => record.id === refundId);
+    if (!refund || refund.status !== "pending" || processingRefundId) return;
+
+    if (
+      !window.confirm(
+        `Confirm that ${peso(refund.refund_amount)} for reservation ${refund.reservation_reference} has actually been returned to the customer?`,
+      )
+    ) {
+      return;
+    }
+
+    setProcessingRefundId(refundId);
+
+    try {
+      const { data, error } = await supabase
+        .from("refund_records")
+        .update({ status: "refunded" })
+        .eq("id", refundId)
+        .eq("status", "pending")
+        .select("id, status, processed_at");
+
+      if (error) throw error;
+      if (!data?.length) throw new Error("Refund status was not updated.");
+
+      toast.success("Refund recorded as returned.");
+      await qc.invalidateQueries({ queryKey: ["admin-refunds"] });
+    } catch (error) {
+      toast.error(errMsg(error));
+    } finally {
+      setProcessingRefundId(null);
+    }
+  };
 
   const currentTransactions = activeTab === "room" ? roomTransactions : foodTransactions;
 
@@ -836,6 +887,142 @@ export function Payments({
     </tr>
   );
 
+  if (mode === "admin" && activeSectionTab === "refunds") {
+    return (
+      <div className="mt-4 space-y-5 text-foreground">
+        <div>
+          <h1 className="font-display text-xl font-bold">Refund Records</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Review refunds due and record when money has actually been returned.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+          <Button
+            type="button"
+            aria-pressed={false}
+            variant="outline"
+            onClick={() => setActiveSectionTab("transactions")}
+          >
+            Transactions
+          </Button>
+          <Button type="button" aria-pressed variant="default">
+            Refund Records
+          </Button>
+        </div>
+
+        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
+          <p className="text-sm text-muted-foreground">
+            Refunds are calculated when a paid reservation is cancelled. Confirm only after the
+            money has actually been returned.
+          </p>
+
+          {refundRecordsQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground">Loading refund records...</p>
+          ) : refundRecordsQuery.error ? (
+            <p className="text-sm text-destructive">Unable to load refund records.</p>
+          ) : refundRecordsQuery.data?.length ? (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full min-w-[1000px] text-left text-sm">
+                <thead className="bg-secondary/50 text-muted-foreground">
+                  <tr>
+                    <th className="p-3 font-medium">Customer</th>
+                    <th className="p-3 font-medium">Reservation</th>
+                    <th className="p-3 font-medium">Original Payment</th>
+                    <th className="p-3 font-medium">Refund</th>
+                    <th className="p-3 font-medium">Status</th>
+                    <th className="p-3 font-medium">Requested</th>
+                    <th className="p-3 font-medium">Processed</th>
+                    <th className="p-3 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {refundRecordsQuery.data.map((refund) => {
+                    const customer = profiles[refund.user_id];
+                    const statusLabel =
+                      refund.status === "refunded"
+                        ? "Returned"
+                        : refund.status === "not_required"
+                          ? "No refund due"
+                          : "Pending";
+
+                    return (
+                      <tr key={refund.id} className="border-t border-border">
+                        <td className="p-3">
+                          <p className="font-medium">{customer?.full_name || "Guest"}</p>
+                          <p className="text-xs text-muted-foreground">{customer?.email || "—"}</p>
+                        </td>
+                        <td className="p-3">
+                          <p className="font-medium">{refund.reservation_reference}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {refund.payment_method.toUpperCase()}
+                            {refund.payment_reference ? ` · ${refund.payment_reference}` : ""}
+                          </p>
+                        </td>
+                        <td className="p-3">{peso(refund.original_payment_amount)}</td>
+                        <td className="p-3">
+                          <p className="font-semibold">{peso(refund.refund_amount)}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {refund.refund_percentage}%
+                          </p>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                              refund.status === "refunded"
+                                ? "bg-emerald-500/10 text-emerald-600"
+                                : refund.status === "not_required"
+                                  ? "bg-muted text-muted-foreground"
+                                  : "bg-amber-500/10 text-amber-700"
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {new Date(refund.requested_at).toLocaleString("en-PH", {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}
+                        </td>
+                        <td className="p-3">
+                          {refund.processed_at
+                            ? new Date(refund.processed_at).toLocaleString("en-PH", {
+                                dateStyle: "medium",
+                                timeStyle: "short",
+                              })
+                            : "—"}
+                        </td>
+                        <td className="p-3 text-right">
+                          {refund.status === "pending" && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => void confirmRefundReturned(refund.id)}
+                              disabled={processingRefundId !== null}
+                            >
+                              {processingRefundId === refund.id
+                                ? "Recording..."
+                                : "Confirm Returned"}
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+              No refund records yet.
+            </p>
+          )}
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="mt-4 space-y-5 text-foreground">
       {/* PAGE HEADER */}
@@ -847,6 +1034,27 @@ export function Payments({
           </p>
         </div>
       </div>
+
+      {mode === "admin" && (
+        <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+          <Button
+            type="button"
+            aria-pressed={activeSectionTab === "transactions"}
+            variant={activeSectionTab === "transactions" ? "default" : "outline"}
+            onClick={() => setActiveSectionTab("transactions")}
+          >
+            Transactions
+          </Button>
+          <Button
+            type="button"
+            aria-pressed={activeSectionTab === "refunds"}
+            variant={activeSectionTab === "refunds" ? "default" : "outline"}
+            onClick={() => setActiveSectionTab("refunds")}
+          >
+            Refund Records
+          </Button>
+        </div>
+      )}
 
       {/* REVENUE SUMMARY */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
