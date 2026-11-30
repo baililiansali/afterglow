@@ -62,6 +62,33 @@ export const menuQuery = queryOptions({
   },
 });
 
+export const adminMenuQuery = queryOptions({
+  queryKey: ["admin-menu"],
+  queryFn: async () => {
+    const [categories, items, itemCosts] = await Promise.all([
+      supabase.from("menu_categories").select("*").order("sort_order"),
+      supabase.from("menu_items").select("*").order("name"),
+      supabase.from("menu_item_costs").select("menu_item_id, unit_cost"),
+    ]);
+
+    if (categories.error) throw categories.error;
+    if (items.error) throw items.error;
+    if (itemCosts.error) throw itemCosts.error;
+
+    const unitCosts = new Map(
+      itemCosts.data.map(({ menu_item_id, unit_cost }) => [menu_item_id, unit_cost]),
+    );
+
+    return {
+      categories: categories.data,
+      items: items.data.map((item) => ({
+        ...item,
+        unit_cost: unitCosts.get(item.id) ?? null,
+      })),
+    };
+  },
+});
+
 // BUSINESS SETTINGS
 
 export const settingsQuery = queryOptions({

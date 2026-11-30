@@ -359,17 +359,6 @@ function Profile() {
                   </span>
                 </div>
               </div>
-
-              {refundPolicy.refund_disclaimers.length > 0 && (
-                <div>
-                  <h3 className="text-sm font-semibold">Please note</h3>
-                  <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-muted-foreground">
-                    {refundPolicy.refund_disclaimers.map((sentence, index) => (
-                      <li key={`${index}-${sentence}`}>{sentence}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
           )}
         </section>

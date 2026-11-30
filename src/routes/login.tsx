@@ -1,14 +1,25 @@
-import { createFileRoute, Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { supabase } from "@/integrations/supabase/client";
 import { errMsg } from "@/lib/afterglow";
+import { settingsQuery } from "@/lib/queries";
 import { useRedirectAdmin } from "@/components/SiteChrome";
 
 export const Route = createFileRoute("/login")({
@@ -44,13 +55,25 @@ function Login() {
   const [name, setName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
+  const [acceptedTermsAndPrivacy, setAcceptedTermsAndPrivacy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
-
+  const [legalDialogOpen, setLegalDialogOpen] = useState(false);
+  const {
+    data: settings,
+    isLoading: settingsLoading,
+    error: settingsError,
+  } = useQuery(settingsQuery);
   const navigate = useNavigate();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (mode === "signup" && !acceptedTermsAndPrivacy) {
+      toast.error("Please agree to the Terms of Service and Privacy Policy.");
+      return;
+    }
+
     setBusy(true);
 
     try {
@@ -116,6 +139,8 @@ function Login() {
             data: {
               full_name: `${name.trim()} ${lastName.trim()}`.trim(),
               phone,
+              terms_accepted: true,
+              privacy_policy_accepted: true,
             },
           },
         });
@@ -244,7 +269,12 @@ function Login() {
               </div>
             )}
 
-            <Button type="submit" variant="glow" className="w-full" disabled={busy}>
+            <Button
+              type="submit"
+              variant="glow"
+              className="w-full"
+              disabled={busy || (mode === "signup" && !acceptedTermsAndPrivacy)}
+            >
               {busy
                 ? "Please wait…"
                 : mode === "signin"
@@ -258,6 +288,37 @@ function Login() {
 
         {!sent && (
           <div className="mt-6 flex flex-col gap-2 text-sm text-muted-foreground">
+            {mode === "signup" && (
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id="signup-terms-privacy-accepted"
+                  className="mt-0.5"
+                  aria-label="I've read and agree with the Terms of Service and our Privacy Policy"
+                  checked={acceptedTermsAndPrivacy}
+                  onCheckedChange={(checked) => setAcceptedTermsAndPrivacy(checked === true)}
+                />
+                <div className="text-sm leading-5">
+                  I've read and agree with{" "}
+                  <button
+                    type="button"
+                    className="text-primary underline"
+                    onClick={() => setLegalDialogOpen(true)}
+                  >
+                    Terms of Service
+                  </button>{" "}
+                  and our{" "}
+                  <button
+                    type="button"
+                    className="text-primary underline"
+                    onClick={() => setLegalDialogOpen(true)}
+                  >
+                    Privacy Policy
+                  </button>
+                  .
+                </div>
+              </div>
+            )}
+
             {mode === "signin" && (
               <>
                 <button
@@ -299,14 +360,48 @@ function Login() {
           </div>
         )}
       </div>
+      <Dialog open={legalDialogOpen} onOpenChange={setLegalDialogOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto rounded-xl border-border bg-card sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Terms of Service &amp; Privacy Policy</DialogTitle>
+            <DialogDescription>
+              Please review both documents before agreeing to them on the sign-up form.
+            </DialogDescription>
+          </DialogHeader>
 
-      <p className="mt-6 text-center text-xs text-muted-foreground">
-        By continuing you agree to our{" "}
-        <Link to="/policies" className="underline">
-          policies
-        </Link>
-        .
-      </p>
+          {settingsLoading ? (
+            <p className="text-sm text-muted-foreground">
+              Loading Terms of Service and Privacy Policy...
+            </p>
+          ) : settingsError ? (
+            <p className="text-sm text-destructive">
+              Unable to load the Terms of Service and Privacy Policy.
+            </p>
+          ) : (
+            <div className="space-y-6">
+              <section>
+                <h2 className="font-semibold">Terms of Service</h2>
+                <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">
+                  {settings?.terms_of_service?.trim() || "Terms of Service have not been set."}
+                </p>
+              </section>
+
+              <section>
+                <h2 className="font-semibold">Privacy Policy</h2>
+                <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">
+                  {settings?.privacy_policy?.trim() || "Privacy Policy has not been set."}
+                </p>
+              </section>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setLegalDialogOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

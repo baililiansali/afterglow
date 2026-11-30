@@ -11,8 +11,10 @@ const TABLE_KEYS: Record<string, string[][]> = {
   profiles: [["admin-profiles"], ["my-profile"]],
   contact_messages: [["admin-messages"]],
   rooms: [["rooms"], ["room"]],
-  menu_items: [["menu"]],
-  menu_categories: [["menu"]],
+  menu_items: [["menu"], ["admin-menu"]],
+  menu_categories: [["menu"], ["admin-menu"]],
+  menu_item_costs: [["admin-menu"]],
+  user_disclaimer_acceptances: [["disclaimer-acceptance"]],
   business_settings: [["settings"]],
   refund_records: [["admin-refunds"]],
 };

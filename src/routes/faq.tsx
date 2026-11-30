@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+
 import { PageHeader, useRedirectAdmin } from "@/components/SiteChrome";
 import {
   Accordion,
@@ -7,19 +8,22 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 
-export const Route = createFileRoute("/policies")({
+export const Route = createFileRoute("/faq")({
   head: () => ({
     meta: [
-      { title: "Policies & FAQ — SONARA" },
+      { title: "FAQ — SONARA" },
       {
         name: "description",
-        content: "Booking, cancellation, payment and house rules at SONARA.",
+        content: "Frequently asked questions about SONARA bookings, payments, and house rules.",
       },
-      { property: "og:title", content: "Policies & FAQ — SONARA" },
-      { property: "og:description", content: "Booking, cancellation, payment and house rules." },
+      { property: "og:title", content: "FAQ — SONARA" },
+      {
+        property: "og:description",
+        content: "Frequently asked questions about SONARA bookings, payments, and house rules.",
+      },
     ],
   }),
-  component: Policies,
+  component: FAQ,
 });
 
 const faqs: [string, string][] = [
@@ -48,27 +52,24 @@ const faqs: [string, string][] = [
     "House rules",
     "No outside food or drinks. Please treat equipment with care; damages are charged at cost.",
   ],
-  [
-    "Privacy",
-    "We only use your name, email and phone to manage your bookings. We never sell your data.",
-  ],
 ];
 
-function Policies() {
+function FAQ() {
   useRedirectAdmin();
+
   return (
     <div>
-      <PageHeader eyebrow="Policies" title="Policies & FAQ" />
+      <PageHeader eyebrow="FAQ" title="Frequently Asked Questions" />
       <div className="mx-auto max-w-3xl px-4">
         <Accordion
           type="single"
           collapsible
           className="rounded-xl border border-border bg-card px-5"
         >
-          {faqs.map(([q, a]) => (
-            <AccordionItem key={q} value={q}>
-              <AccordionTrigger>{q}</AccordionTrigger>
-              <AccordionContent className="text-muted-foreground">{a}</AccordionContent>
+          {faqs.map(([question, answer]) => (
+            <AccordionItem key={question} value={question}>
+              <AccordionTrigger>{question}</AccordionTrigger>
+              <AccordionContent className="text-muted-foreground">{answer}</AccordionContent>
             </AccordionItem>
           ))}
         </Accordion>

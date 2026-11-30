@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 import { supabase } from "@/integrations/supabase/client";
@@ -23,11 +23,18 @@ export function SettingsAdmin() {
   const queryClient = useQueryClient();
 
   const [saving, setSaving] = useState(false);
-  const [disclaimerSentences, setDisclaimerSentences] = useState<string[]>([]);
-  const [newDisclaimer, setNewDisclaimer] = useState("");
+  const [disclaimerText, setDisclaimerText] = useState("");
+  const [termsOfService, setTermsOfService] = useState("");
+  const [privacyPolicy, setPrivacyPolicy] = useState("");
+  const [showDisclaimerOnSiteLoad, setShowDisclaimerOnSiteLoad] = useState(true);
 
   useEffect(() => {
-    if (s) setDisclaimerSentences(s.refund_disclaimers);
+    if (s) {
+      setDisclaimerText(s.refund_disclaimers.join("\n"));
+      setTermsOfService(s.terms_of_service);
+      setPrivacyPolicy(s.privacy_policy);
+      setShowDisclaimerOnSiteLoad(s.show_disclaimer_on_site_load);
+    }
   }, [s]);
 
   const businessFields: BusinessField[] = [
@@ -90,11 +97,6 @@ export function SettingsAdmin() {
       return;
     }
 
-    if (disclaimerSentences.some((sentence) => !sentence.trim())) {
-      toast.error("Remove or complete each refund disclaimer before saving.");
-      return;
-    }
-
     setSaving(true);
 
     try {
@@ -116,7 +118,13 @@ export function SettingsAdmin() {
           refund_threshold_hours: refundThresholdHours,
           refund_within_threshold_percent: refundWithinPercent,
           refund_after_threshold_percent: refundAfterPercent,
-          refund_disclaimers: disclaimerSentences.map((sentence) => sentence.trim()),
+          refund_disclaimers: disclaimerText
+            .split(/\r?\n/)
+            .map((sentence) => sentence.trim())
+            .filter(Boolean),
+          terms_of_service: termsOfService.trim(),
+          privacy_policy: privacyPolicy.trim(),
+          show_disclaimer_on_site_load: showDisclaimerOnSiteLoad,
           updated_at: new Date().toISOString(),
         })
         .eq("id", 1)
@@ -180,7 +188,8 @@ export function SettingsAdmin() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your business information, operating hours, payment details, and refund policy.
+          Manage your business information, operating hours, payment details, refund policy, and
+          customer disclaimer settings.
         </p>
       </div>
 
@@ -220,7 +229,7 @@ export function SettingsAdmin() {
               <div className="mb-5">
                 <h2 className="text-base font-semibold">Refund Policy</h2>
                 <p className="text-sm text-muted-foreground">
-                  Set the cancellation threshold, refund percentages, and customer disclaimers.
+                  Set the cancellation threshold and refund percentages.
                 </p>
               </div>
 
@@ -269,63 +278,84 @@ export function SettingsAdmin() {
                     defaultValue={s.refund_after_threshold_percent}
                   />
                 </div>
+              </div>
+            </section>
 
-                <div className="space-y-2">
-                  <Label htmlFor="new-refund-disclaimer">Add disclaimer sentence</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="new-refund-disclaimer"
-                      value={newDisclaimer}
-                      onChange={(event) => setNewDisclaimer(event.target.value)}
-                      placeholder="Enter a customer-facing disclaimer"
-                      maxLength={500}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      aria-label="Add refund disclaimer"
-                      onClick={() => {
-                        const sentence = newDisclaimer.trim();
-                        if (!sentence) return;
-                        setDisclaimerSentences((current) => [...current, sentence]);
-                        setNewDisclaimer("");
-                      }}
-                    >
-                      <Plus className="h-4 w-4" />
-                      Add
-                    </Button>
-                  </div>
-                </div>
+            <section className="rounded-xl border bg-card p-5">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold">Disclaimer</h2>
+                <p className="text-sm text-muted-foreground">
+                  This content appears in a popup when visitors open the website.
+                </p>
+              </div>
 
-                {disclaimerSentences.map((sentence, index) => (
-                  <div key={index} className="flex gap-2">
-                    <Input
-                      aria-label={`Refund disclaimer ${index + 1}`}
-                      value={sentence}
-                      maxLength={500}
-                      onChange={(event) =>
-                        setDisclaimerSentences((current) =>
-                          current.map((item, itemIndex) =>
-                            itemIndex === index ? event.target.value : item,
-                          ),
-                        )
-                      }
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Remove refund disclaimer ${index + 1}`}
-                      onClick={() =>
-                        setDisclaimerSentences((current) =>
-                          current.filter((_, itemIndex) => itemIndex !== index),
-                        )
-                      }
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                ))}
+              <div className="space-y-2">
+                <Label htmlFor="customer-disclaimer">Disclaimer text</Label>
+                <Textarea
+                  id="customer-disclaimer"
+                  value={disclaimerText}
+                  onChange={(event) => setDisclaimerText(event.target.value)}
+                  placeholder="Enter the disclaimer visitors must review"
+                  rows={6}
+                />
+                <p className="text-xs text-muted-foreground">Use a new line for each paragraph.</p>
+              </div>
+            </section>
+
+            <section className="rounded-xl border bg-card p-5">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold">Terms of Service</h2>
+                <p className="text-sm text-muted-foreground">
+                  Linked from the required sign-up agreement.
+                </p>
+              </div>
+
+              <Label htmlFor="terms-of-service">Terms of Service text</Label>
+              <Textarea
+                id="terms-of-service"
+                value={termsOfService}
+                onChange={(event) => setTermsOfService(event.target.value)}
+                placeholder="Enter your Terms of Service"
+                rows={8}
+              />
+            </section>
+
+            <section className="rounded-xl border bg-card p-5">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold">Privacy Policy</h2>
+                <p className="text-sm text-muted-foreground">
+                  Linked from the required sign-up agreement.
+                </p>
+              </div>
+
+              <Label htmlFor="privacy-policy">Privacy Policy text</Label>
+              <Textarea
+                id="privacy-policy"
+                value={privacyPolicy}
+                onChange={(event) => setPrivacyPolicy(event.target.value)}
+                placeholder="Enter your Privacy Policy"
+                rows={8}
+              />
+            </section>
+
+            <section className="rounded-xl border bg-card p-5">
+              <div className="mb-5">
+                <h2 className="text-base font-semibold">Site Disclaimer Popup</h2>
+                <p className="text-sm text-muted-foreground">
+                  Choose whether visitors who have not accepted the current disclaimer see a popup
+                  when they open the website.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <Label htmlFor="show-disclaimer-on-site-load" className="font-normal">
+                  Show disclaimer on site load
+                </Label>
+                <Switch
+                  id="show-disclaimer-on-site-load"
+                  checked={showDisclaimerOnSiteLoad}
+                  onCheckedChange={setShowDisclaimerOnSiteLoad}
+                />
               </div>
             </section>
           </div>

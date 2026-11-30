@@ -26,8 +26,12 @@ export type Database = {
           opening_time: string;
           refund_after_threshold_percent: number;
           refund_disclaimers: string[];
+          refund_disclaimer_version: number;
           refund_threshold_hours: number;
           refund_within_threshold_percent: number;
+          show_disclaimer_on_site_load: boolean;
+          terms_of_service: string;
+          privacy_policy: string;
           updated_at: string;
         };
         Insert: {
@@ -47,8 +51,12 @@ export type Database = {
           opening_time?: string;
           refund_after_threshold_percent?: number;
           refund_disclaimers?: string[];
+          refund_disclaimer_version?: number;
           refund_threshold_hours?: number;
           refund_within_threshold_percent?: number;
+          show_disclaimer_on_site_load?: boolean;
+          terms_of_service?: string;
+          privacy_policy?: string;
           updated_at?: string;
         };
         Update: {
@@ -68,8 +76,12 @@ export type Database = {
           opening_time?: string;
           refund_after_threshold_percent?: number;
           refund_disclaimers?: string[];
+          refund_disclaimer_version?: number;
           refund_threshold_hours?: number;
           refund_within_threshold_percent?: number;
+          show_disclaimer_on_site_load?: boolean;
+          terms_of_service?: string;
+          privacy_policy?: string;
           updated_at?: string;
         };
         Relationships: [];
@@ -317,6 +329,47 @@ export type Database = {
             referencedColumns: ["id"];
           },
         ];
+      };
+      menu_item_costs: {
+        Row: {
+          menu_item_id: string;
+          unit_cost: number;
+        };
+        Insert: {
+          menu_item_id: string;
+          unit_cost: number;
+        };
+        Update: {
+          menu_item_id?: string;
+          unit_cost?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "menu_item_costs_menu_item_id_fkey";
+            columns: ["menu_item_id"];
+            isOneToOne: true;
+            referencedRelation: "menu_items";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      user_disclaimer_acceptances: {
+        Row: {
+          accepted_at: string;
+          disclaimer_version: number;
+          user_id: string;
+        };
+        Insert: {
+          accepted_at?: string;
+          disclaimer_version: number;
+          user_id: string;
+        };
+        Update: {
+          accepted_at?: string;
+          disclaimer_version?: number;
+          user_id?: string;
+        };
+        Relationships: [];
       };
       profiles: {
         Row: {

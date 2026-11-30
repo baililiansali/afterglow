@@ -15,6 +15,7 @@ import appCss from "../styles.css?url";
 import { AuthProvider } from "@/lib/auth";
 import { CartProvider } from "@/lib/cart";
 import { Header, Footer } from "@/components/SiteChrome";
+import { DisclaimerAcceptancePrompt } from "@/components/DisclaimerAcceptancePrompt";
 import { Toaster } from "@/components/ui/sonner";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 
@@ -140,6 +141,7 @@ function RootComponent() {
       <AuthProvider>
         <CartProvider>
           <LiveSync />
+          <DisclaimerAcceptancePrompt />
           <div className="flex min-h-screen flex-col">
             <Header />
             <main className="flex-1">

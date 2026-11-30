@@ -294,7 +294,7 @@ export function Footer() {
         <div className="flex flex-col gap-2">
           <Link to="/rooms">Rooms</Link>
           <Link to="/menu">Food & Drinks</Link>
-          <Link to="/policies">Policies & FAQ</Link>
+          <Link to="/faq">FAQ</Link>
         </div>
 
         <div>

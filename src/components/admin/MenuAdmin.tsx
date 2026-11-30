@@ -22,7 +22,7 @@ import { Pagination } from "@/components/Pagination";
 
 import { supabase } from "@/integrations/supabase/client";
 import { errMsg, foodImage, peso } from "@/lib/afterglow";
-import { menuQuery } from "@/lib/queries";
+import { adminMenuQuery } from "@/lib/queries";
 
 import type { Database } from "@/integrations/supabase/types";
 
@@ -32,10 +32,11 @@ type StatusFilter = "all" | "available" | "unavailable" | "featured";
 
 export function MenuAdmin() {
   const qc = useQueryClient();
-  const { data } = useQuery(menuQuery);
+  const { data } = useQuery(adminMenuQuery);
 
   const emptyItem = {
     name: "",
+    unit_cost: "",
     price: "",
     category_id: "",
     description: "",
@@ -83,7 +84,59 @@ export function MenuAdmin() {
 
     toast.success("Item updated.");
 
-    await qc.invalidateQueries({ queryKey: ["menu"] });
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["menu"] }),
+      qc.invalidateQueries({ queryKey: ["admin-menu"] }),
+    ]);
+  };
+
+  const saveUnitCost = async (id: string, value: number | null, hadUnitCost: boolean) => {
+    if (value === null) {
+      if (!hadUnitCost) return true;
+
+      const { data: rows, error } = await supabase
+        .from("menu_item_costs")
+        .delete()
+        .eq("menu_item_id", id)
+        .select("menu_item_id");
+
+      if (error) {
+        toast.error(errMsg(error));
+        return false;
+      }
+
+      if (!rows?.length) {
+        toast.error("Unit cost was not cleared.");
+        return false;
+      }
+
+      return true;
+    }
+
+    const { data: rows, error } = await supabase
+      .from("menu_item_costs")
+      .upsert({ menu_item_id: id, unit_cost: value })
+      .select("menu_item_id");
+
+    if (error) {
+      toast.error(errMsg(error));
+      return false;
+    }
+
+    if (!rows?.length) {
+      toast.error("Unit cost was not saved.");
+      return false;
+    }
+
+    return true;
+  };
+
+  const updUnitCost = async (item: Item, value: number | null) => {
+    const saved = await saveUnitCost(item.id, value, item.unit_cost !== null);
+    if (!saved) return;
+
+    toast.success("Unit cost updated.");
+    await qc.invalidateQueries({ queryKey: ["admin-menu"] });
   };
 
   // --------------------------------------------------
@@ -105,6 +158,7 @@ export function MenuAdmin() {
 
     setN({
       name: i.name,
+      unit_cost: i.unit_cost == null ? "" : String(i.unit_cost),
       price: String(i.price),
       category_id: i.category_id,
       description: i.description ?? "",
@@ -122,9 +176,15 @@ export function MenuAdmin() {
     e.preventDefault();
 
     const price = Number(n.price);
+    const unitCost = n.unit_cost.trim() === "" ? null : Number(n.unit_cost);
 
     if (!Number.isFinite(price) || price < 0) {
       toast.error("Please enter a valid price.");
+      return;
+    }
+
+    if (unitCost !== null && (!Number.isFinite(unitCost) || unitCost < 0)) {
+      toast.error("Please enter a valid unit cost.");
       return;
     }
 
@@ -155,13 +215,28 @@ export function MenuAdmin() {
       return;
     }
 
+    const existingUnitCost =
+      editId ? data?.items.find((item) => item.id === editId)?.unit_cost != null : false;
+    const costSaved = await saveUnitCost(rows[0].id, unitCost, existingUnitCost);
+    if (!costSaved) {
+      setEditId(rows[0].id);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["menu"] }),
+        qc.invalidateQueries({ queryKey: ["admin-menu"] }),
+      ]);
+      return;
+    }
+
     toast.success(editId ? "Item updated." : "Item added.");
 
     setN(emptyItem);
     setEditId(null);
     setOpen(false);
 
-    await qc.invalidateQueries({ queryKey: ["menu"] });
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["menu"] }),
+      qc.invalidateQueries({ queryKey: ["admin-menu"] }),
+    ]);
   };
 
   // --------------------------------------------------
@@ -193,7 +268,10 @@ export function MenuAdmin() {
 
     toast.success("Item deleted.");
 
-    await qc.invalidateQueries({ queryKey: ["menu"] });
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["menu"] }),
+      qc.invalidateQueries({ queryKey: ["admin-menu"] }),
+    ]);
   };
 
   // --------------------------------------------------
@@ -325,7 +403,8 @@ export function MenuAdmin() {
                     </div>
 
                     <p className="text-xs text-muted-foreground">
-                      {catName(i.category_id)} · {peso(i.price)}
+                      {catName(i.category_id)} · Unit cost (market price):{" "}
+                      {i.unit_cost == null ? "—" : peso(i.unit_cost)} · Price: {peso(i.price)}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -379,6 +458,7 @@ export function MenuAdmin() {
               <tr>
                 <th className="p-3">Item</th>
                 <th className="p-3">Category</th>
+                <th className="p-3">Unit cost</th>
                 <th className="p-3">Price</th>
                 <th className="p-3">Availability</th>
                 <th className="p-3">Featured</th>
@@ -389,7 +469,7 @@ export function MenuAdmin() {
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-4 text-center text-muted-foreground">
+                  <td colSpan={7} className="p-4 text-center text-muted-foreground">
                     No items match your filters.
                   </td>
                 </tr>
@@ -418,6 +498,30 @@ export function MenuAdmin() {
                     </td>
 
                     <td className="p-3">{catName(i.category_id)}</td>
+
+                    <td className="p-3">
+                      <Input
+                        key={`${i.id}-${i.unit_cost}`}
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        className="h-8 w-28"
+                        aria-label={`Unit cost (market price) for ${i.name}`}
+                        placeholder="—"
+                        defaultValue={i.unit_cost ?? ""}
+                        onBlur={(e) => {
+                          const value = e.target.value.trim() === "" ? null : Number(e.target.value);
+
+                          if (
+                            value === null
+                              ? i.unit_cost !== null
+                              : Number.isFinite(value) && value >= 0 && value !== i.unit_cost
+                          ) {
+                            void updUnitCost(i, value);
+                          }
+                        }}
+                      />
+                    </td>
 
                     <td className="p-3">
                       <Input
@@ -590,16 +694,6 @@ export function MenuAdmin() {
               onChange={(e) => setN({ ...n, name: e.target.value })}
             />
 
-            <Input
-              required
-              type="number"
-              min={0}
-              step="0.01"
-              placeholder="Price"
-              value={n.price}
-              onChange={(e) => setN({ ...n, price: e.target.value })}
-            />
-
             <Select
               value={n.category_id}
               onValueChange={(value) => setN({ ...n, category_id: value })}
@@ -616,6 +710,29 @@ export function MenuAdmin() {
                 ))}
               </SelectContent>
             </Select>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="menu-unit-cost">Unit cost (market price)</Label>
+              <Input
+                id="menu-unit-cost"
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder="Optional"
+                value={n.unit_cost}
+                onChange={(e) => setN({ ...n, unit_cost: e.target.value })}
+              />
+            </div>
+
+            <Input
+              required
+              type="number"
+              min={0}
+              step="0.01"
+              placeholder="Price"
+              value={n.price}
+              onChange={(e) => setN({ ...n, price: e.target.value })}
+            />
 
             <Textarea
               placeholder="Description"
